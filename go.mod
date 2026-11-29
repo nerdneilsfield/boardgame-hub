@@ -3,6 +3,8 @@ module github.com/nerdneilsfield/boardgame-hub
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.15
+	github.com/notnil/chess v1.10.0
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/zap v1.28.0
 	modernc.org/sqlite v1.63.0

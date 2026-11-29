@@ -1,7 +1,11 @@
 // Package protocol defines HTTP and WebSocket payload contracts shared across server modules.
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
+)
 
 // GuestRequest is the payload for POST /api/guest.
 type GuestRequest struct {
@@ -39,4 +43,78 @@ type WSEnvelope struct {
 	Payload         json.RawMessage `json:"payload,omitempty"`
 	Code            string          `json:"code,omitempty"`
 	Message         string          `json:"message,omitempty"`
+}
+
+// CreateRoomRequest carries the game and its room configuration.
+type CreateRoomRequest struct {
+	GameID      string          `json:"gameId"`
+	Config      json.RawMessage `json:"config"`
+	TimeControl json.RawMessage `json:"timeControl"`
+}
+
+// RoomSummary is the public lobby listing for a room.
+type RoomSummary struct {
+	ID             string `json:"id"`
+	GameID         string `json:"gameId"`
+	Status         string `json:"status"`
+	HostID         string `json:"hostId"`
+	SeatCount      int    `json:"seatCount"`
+	HumanCount     int    `json:"humanCount"`
+	BotCount       int    `json:"botCount"`
+	SpectatorCount int    `json:"spectatorCount"`
+	CreatedAt      int64  `json:"createdAt"`
+}
+
+// Seat describes public seat assignment and presence.
+type Seat struct {
+	SeatID   engine.SeatID `json:"seatId"`
+	Index    int           `json:"index"`
+	Type     string        `json:"type"`
+	UserID   string        `json:"userId"`
+	Nickname string        `json:"nickname"`
+	BotLevel int           `json:"botLevel"`
+	Online   bool          `json:"online"`
+	Ready    bool          `json:"ready"`
+}
+
+// RoomState is the room roster projected for the connected client.
+type RoomState struct {
+	ID             string        `json:"id"`
+	GameID         string        `json:"gameId"`
+	Status         string        `json:"status"`
+	HostID         string        `json:"hostId"`
+	Paused         bool          `json:"paused"`
+	MySeatID       engine.SeatID `json:"mySeatId"`
+	MyRole         string        `json:"myRole"`
+	Seats          []Seat        `json:"seats"`
+	SpectatorCount int           `json:"spectatorCount"`
+}
+
+// GameState pairs a per-seat game view with the committed match version.
+type GameState struct {
+	Version       int64             `json:"version"`
+	LastActionID  string            `json:"lastActionId"`
+	ActivePlayers []engine.SeatID   `json:"activePlayers"`
+	View          json.RawMessage   `json:"view"`
+	LegalActions  json.RawMessage   `json:"legalActions"`
+	Event         json.RawMessage   `json:"event"`
+	Clock         json.RawMessage   `json:"clock"`
+	Result        engine.GameResult `json:"result"`
+}
+
+// StateFrame wraps a room or game snapshot.
+type StateFrame struct {
+	Type    string `json:"type"`
+	RoomID  string `json:"roomId"`
+	Payload any    `json:"payload"`
+}
+
+// ActionResponse acknowledges an action or reports a WebSocket error.
+type ActionResponse struct {
+	Type           string `json:"type"`
+	RoomID         string `json:"roomId"`
+	ActionID       string `json:"actionId"`
+	CurrentVersion int64  `json:"currentVersion"`
+	Code           string `json:"code,omitempty"`
+	Message        string `json:"message,omitempty"`
 }

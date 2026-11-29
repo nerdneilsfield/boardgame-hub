@@ -12,7 +12,10 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
+	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
 )
 
@@ -54,7 +57,15 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	}
 	defer func() { _ = st.Close() }()
 
-	mux := newHTTPMux(st, logger)
+	var registry engine.Registry
+	registry.Register(chess.New())
+	rooms := room.NewManager(ctx, st, &registry, logger)
+	defer rooms.Close()
+	if err = rooms.RestoreActive(ctx); err != nil {
+		return err
+	}
+
+	mux := newHTTPMux(st, rooms, logger)
 	srv := &http.Server{
 		Addr:              opts.addr,
 		Handler:           mux,
@@ -84,7 +95,7 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	}
 }
 
-func newHTTPMux(st *store.Store, logger *zap.Logger) *http.ServeMux {
+func newHTTPMux(st *store.Store, rooms *room.Manager, logger *zap.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -132,6 +143,45 @@ func newHTTPMux(st *store.Store, logger *zap.Logger) *http.ServeMux {
 			Nickname: user.Nickname,
 		})
 	})
+
+	mux.HandleFunc("GET /api/rooms", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, struct {
+			Rooms []protocol.RoomSummary `json:"rooms"`
+		}{Rooms: rooms.List(r.Context())})
+	})
+	mux.HandleFunc("GET /api/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		summary, ok := rooms.Get(r.Context(), r.PathValue("id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Code: "room_not_found", Message: "room not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
+	})
+	mux.HandleFunc("POST /api/rooms", func(w http.ResponseWriter, r *http.Request) {
+		host, err := authenticateRequest(r, st)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Code: "unauthorized", Message: "invalid or missing bearer token"})
+			return
+		}
+		var req protocol.CreateRoomRequest
+		if err = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Code: "invalid_json", Message: "invalid request body"})
+			return
+		}
+		summary, err := rooms.Create(host, req)
+		switch {
+		case errors.Is(err, room.ErrUnknownGame):
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Code: "unknown_game", Message: err.Error()})
+		case errors.Is(err, room.ErrInvalidConfig):
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Code: "invalid_config", Message: err.Error()})
+		case err != nil:
+			logger.Error("create room failed", zap.Error(err))
+			writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Code: "internal_error", Message: "failed to create room"})
+		default:
+			writeJSON(w, http.StatusCreated, summary)
+		}
+	})
+	mux.HandleFunc("GET /ws", rooms.ServeWS)
 
 	return mux
 }
