@@ -6,13 +6,19 @@ DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -X $(PKG)/internal/buildinfo.Version=$(VERSION) -X $(PKG)/internal/buildinfo.Commit=$(COMMIT) -X $(PKG)/internal/buildinfo.Date=$(DATE)
 
 .DEFAULT_GOAL := help
-.PHONY: help build install run test clean cover fmt fmt-check vet lint check release-check release-test hooks
+.PHONY: help build build-web build-all install run test clean cover fmt fmt-check vet lint check release-check release-test hooks
 
 help: ## list makefile targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
-build: ## build golang binary
+build: ## build golang binary (frontend must already be synced into internal/web/dist)
 	CGO_ENABLED=0 go build -ldflags '$(LDFLAGS)' -o $(projectname) .
+
+build-web: ## build the web frontend and sync it into internal/web/dist (keeps placeholder.txt)
+	npm --prefix web run build
+	rsync -a --delete --exclude 'placeholder.txt' web/dist/ internal/web/dist/
+
+build-all: build-web build ## build frontend then the single-binary server
 
 install: ## install the app
 	go install -ldflags '$(LDFLAGS)' .

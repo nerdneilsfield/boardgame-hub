@@ -2,6 +2,14 @@ version: 2
 env:
   - CGO_ENABLED=0
 
+before:
+  hooks:
+    # Build the frontend and sync it into internal/web/dist so go:embed ships
+    # the real assets in release binaries (placeholder.txt is kept).
+    - npm --prefix web ci
+    - npm --prefix web run build
+    - rsync -a --delete --exclude 'placeholder.txt' web/dist/ internal/web/dist/
+
 builds:
   -
     id: boardgame-hub

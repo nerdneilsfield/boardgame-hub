@@ -14,9 +14,11 @@ import (
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
+	"github.com/nerdneilsfield/boardgame-hub/internal/web"
 )
 
 type serveOptions struct {
@@ -59,13 +61,14 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 
 	var registry engine.Registry
 	registry.Register(chess.New())
+	registry.Register(guandan.New())
 	rooms := room.NewManager(ctx, st, &registry, logger)
 	defer rooms.Close()
 	if err = rooms.RestoreActive(ctx); err != nil {
 		return err
 	}
 
-	mux := newHTTPMux(st, rooms, logger)
+	mux := newHTTPMux(st, rooms, &registry, logger)
 	srv := &http.Server{
 		Addr:              opts.addr,
 		Handler:           mux,
@@ -95,7 +98,7 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	}
 }
 
-func newHTTPMux(st *store.Store, rooms *room.Manager, logger *zap.Logger) *http.ServeMux {
+func newHTTPMux(st *store.Store, rooms *room.Manager, registry *engine.Registry, logger *zap.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -182,6 +185,10 @@ func newHTTPMux(st *store.Store, rooms *room.Manager, logger *zap.Logger) *http.
 		}
 	})
 	mux.HandleFunc("GET /ws", rooms.ServeWS)
+	mux.HandleFunc("GET /api/matches", listMatches(st))
+	mux.HandleFunc("GET /api/matches/{id}/replay", matchReplay(st, registry))
+	// "/" has the lowest ServeMux precedence, so /healthz, /api/... and /ws win.
+	mux.Handle("/", web.Handler())
 
 	return mux
 }
@@ -199,4 +206,178 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ReplayFrame is one step of a replay: the committed version, the acting
+// seat, the raw action and event, the public view after the step, and the
+// result if the match ended here. Version 1 is the initial position.
+type ReplayFrame struct {
+	Version int64             `json:"version"`
+	SeatID  engine.SeatID     `json:"seatId,omitempty"`
+	Action  json.RawMessage   `json:"action,omitempty"`
+	Event   json.RawMessage   `json:"event,omitempty"`
+	View    json.RawMessage   `json:"view"`
+	Result  engine.GameResult `json:"result"`
+}
+
+// listMatches serves GET /api/matches. MatchSummary never carries the seed.
+func listMatches(st *store.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		matches, err := st.ListMatches(r.Context(), 50)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Code: "internal_error", Message: "failed to list matches"})
+			return
+		}
+		if matches == nil {
+			matches = []store.MatchSummary{}
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Matches []store.MatchSummary `json:"matches"`
+		}{Matches: matches})
+	}
+}
+
+// matchReplay serves GET /api/matches/{id}/replay. A playing match is 403 so
+// hidden information (hands, the seed) cannot be read mid-game; a finished
+// match is replayed from its initial snapshot through every committed event.
+func matchReplay(st *store.Store, registry *engine.Registry) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		replay, err := st.LoadReplay(r.Context(), id)
+		switch {
+		case errors.Is(err, store.ErrMatchInProgress):
+			writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{Code: "match_in_progress", Message: "match is still in progress"})
+		case errors.Is(err, store.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Code: "match_not_found", Message: "match not found"})
+		case err != nil:
+			writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Code: "internal_error", Message: "failed to load replay"})
+		default:
+			rules := registry.Lookup(replay.Match.GameID)
+			if rules == nil {
+				writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Code: "unknown_game", Message: "match game is not registered"})
+				return
+			}
+			frames, err := replayFrames(rules, replay)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Code: "replay_failed", Message: "could not replay match"})
+				return
+			}
+			writeJSON(w, http.StatusOK, struct {
+				Match  store.MatchSummary `json:"match"`
+				Frames []ReplayFrame      `json:"frames"`
+			}{Match: replay.Match, Frames: frames})
+		}
+	}
+}
+
+// replayFrames rebuilds a finished match step by step. The initial frame is
+// version 1 with the public projection of the initial snapshot; every event
+// produces version+1. Views use the public Project(state, "") so hidden
+// information stays hidden throughout; only the final frame of a game whose
+// public view hides hands (detected by a handCounts field) also carries every
+// seat's hand so a post-mortem review can see all cards.
+func replayFrames(rules engine.GameEngine, replay store.ReplayData) ([]ReplayFrame, error) {
+	state, err := rules.UnmarshalState(replay.InitialSnapshotJSON)
+	if err != nil {
+		return nil, err
+	}
+	view, err := rules.Project(state, "")
+	if err != nil {
+		return nil, err
+	}
+	// The persisted result is authoritative: it covers both engine-decided and
+	// server-decided (resign, timeout) endings without re-deriving winners.
+	var persisted engine.GameResult
+	if len(replay.Match.ResultJSON) > 0 {
+		if unmarshalErr := json.Unmarshal(replay.Match.ResultJSON, &persisted); unmarshalErr != nil {
+			return nil, fmt.Errorf("replay result: %w", unmarshalErr)
+		}
+	}
+	persisted = publicResult(&persisted)
+	frames := []ReplayFrame{{Version: 1, View: view, Result: engine.GameResult{Winners: []engine.SeatID{}}}}
+	for _, ev := range replay.Events {
+		// Server events (resign, timeout) are not engine actions; they end the
+		// match on the current position without changing it.
+		if !strings.HasPrefix(ev.ActionID, "server:") {
+			state, _, err = rules.Apply(state, engine.SeatID(ev.SeatID), ev.ActionJSON)
+			if err != nil {
+				return nil, fmt.Errorf("replay version %d: %w", ev.Version, err)
+			}
+		}
+		view, err = rules.Project(state, "")
+		if err != nil {
+			return nil, err
+		}
+		view, err = withFinalHands(rules, state, view, replay.Match.GameID, ev.Version == replay.Match.Version)
+		if err != nil {
+			return nil, err
+		}
+		result := engine.GameResult{Winners: []engine.SeatID{}}
+		if ev.Version == replay.Match.Version {
+			result = persisted
+		}
+		frames = append(frames, ReplayFrame{
+			Version: ev.Version, SeatID: engine.SeatID(ev.SeatID), Action: ev.ActionJSON, Event: ev.EventJSON,
+			View: view, Result: result,
+		})
+	}
+	return frames, nil
+}
+
+// publicResult guarantees winners serialises as [] rather than null.
+func publicResult(result *engine.GameResult) engine.GameResult {
+	if result == nil {
+		return engine.GameResult{Winners: []engine.SeatID{}}
+	}
+	if result.Winners == nil {
+		result.Winners = []engine.SeatID{}
+	}
+	return *result
+}
+
+// withFinalHands merges a hands map (every seat's hand) into a view when the
+// game hides hands behind handCounts and the frame is the last one of a
+// finished match. The seat list is read from the view so this stays
+// engine-agnostic.
+func withFinalHands(rules engine.GameEngine, state engine.GameState, view json.RawMessage, gameID string, final bool) (json.RawMessage, error) {
+	if !final {
+		return view, nil
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(view, &probe); err != nil {
+		return nil, err
+	}
+	if _, ok := probe["handCounts"]; !ok {
+		return view, nil
+	}
+	var seats struct {
+		Seats []engine.SeatID `json:"seats"`
+	}
+	if err := json.Unmarshal(view, &seats); err != nil || len(seats.Seats) == 0 {
+		return nil, fmt.Errorf("replay %s: view has handCounts but no seats", gameID)
+	}
+	hands := make(map[engine.SeatID]json.RawMessage, len(seats.Seats))
+	for _, seat := range seats.Seats {
+		personal, err := rules.Project(state, seat)
+		if err != nil {
+			return nil, err
+		}
+		var pv struct {
+			Hand json.RawMessage `json:"hand"`
+		}
+		if err := json.Unmarshal(personal, &pv); err != nil || len(pv.Hand) == 0 {
+			return nil, fmt.Errorf("replay %s: seat %s view lacks hand", gameID, seat)
+		}
+		hands[seat] = pv.Hand
+	}
+	probe["hands"] = mustJSON(hands)
+	return json.Marshal(probe)
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return data
 }

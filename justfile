@@ -9,9 +9,17 @@ ldflags := "-X {{pkg}}/internal/buildinfo.Version={{version}} -X {{pkg}}/interna
 default:
     @just --list
 
-# 构建 Golang 二进制文件
+# 构建 Golang 二进制文件（前端需已同步到 internal/web/dist）
 build:
     CGO_ENABLED=0 go build -ldflags '{{ldflags}}' -o {{projectname}} .
+
+# 构建前端并同步到 internal/web/dist（保留 placeholder.txt）
+build-web:
+    npm --prefix web run build
+    rsync -a --delete --exclude 'placeholder.txt' web/dist/ internal/web/dist/
+
+# 先构建前端，再编译单一二进制
+build-all: build-web build
 
 # 安装 Golang 二进制文件
 install:
