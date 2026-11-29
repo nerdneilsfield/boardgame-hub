@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
@@ -26,7 +27,7 @@ const (
 	finished = "finished"
 
 	human     = "human"
-	bot       = "bot"
+	botSeat   = "bot"
 	player    = "player"
 	spectator = "spectator"
 )
@@ -40,22 +41,24 @@ var (
 
 // Manager owns the room index and the lifetime of room actors.
 type Manager struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	store    *store.Store
-	registry *engine.Registry
-	logger   *zap.Logger
-	mu       sync.RWMutex
-	rooms    map[string]*room
-	wg       sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
+	store     *store.Store
+	registry  *engine.Registry
+	scheduler *bot.Scheduler
+	bots      *bot.Registry
+	logger    *zap.Logger
+	mu        sync.RWMutex
+	rooms     map[string]*room
+	wg        sync.WaitGroup
 }
 
 // NewManager starts the room reaper. RestoreActive must run before serving traffic.
-func NewManager(ctx context.Context, db *store.Store, registry *engine.Registry, logger *zap.Logger) *Manager {
+func NewManager(ctx context.Context, db *store.Store, registry *engine.Registry, logger *zap.Logger, scheduler *bot.Scheduler, bots *bot.Registry) *Manager {
 	ctx, cancel := context.WithCancel(ctx)
 	m := &Manager{
 		ctx: ctx, cancel: cancel, store: db, registry: registry, logger: logger,
-		rooms: make(map[string]*room),
+		rooms: make(map[string]*room), scheduler: scheduler, bots: bots,
 	}
 	m.wg.Go(m.reap)
 	return m
@@ -97,6 +100,7 @@ func (m *Manager) newRoom(id string, rules engine.GameEngine, createdAt int64) *
 		id: id, rules: rules, createdAt: createdAt, db: m.store, logger: m.logger,
 		status: waiting, seats: make([]protocol.Seat, rules.MaxPlayers()),
 		conns: make(map[engine.SeatID]*ClientConn), spectators: make(map[string]*ClientConn),
+		scheduler: m.scheduler, bots: m.bots, botCancels: make(map[engine.SeatID]context.CancelFunc),
 		seenAction: make(map[string]int64), commands: make(chan roomCommand, 128), done: make(chan struct{}),
 	}
 }
@@ -212,6 +216,13 @@ func (m *Manager) restore(data store.ActiveMatchData) error {
 	}
 	if err := json.Unmarshal(rec.ControlJSON, &r.control); err != nil {
 		return err
+	}
+	if r.scheduler != nil && r.bots != nil {
+		allBots := true
+		for _, seat := range r.seats {
+			allBots = allBots && seat.Type == botSeat
+		}
+		r.control.Paused = r.control.Paused || allBots
 	}
 	// The clock resumes from now, so time the server spent down is not charged
 	// to any seat. Restore recovers Paused from the persisted clock state; the

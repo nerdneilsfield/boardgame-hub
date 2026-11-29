@@ -3,9 +3,11 @@ package room
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +16,12 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
 )
@@ -89,7 +94,7 @@ func TestWebSocketMatch(t *testing.T) {
 	defer db.Close()
 	var registry engine.Registry
 	registry.Register(chess.New())
-	manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 	defer manager.Close()
 	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
 	defer server.Close()
@@ -200,7 +205,7 @@ func TestRestartKeepsActionsBeforeAndAfterSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+		manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 		t.Cleanup(manager.Close)
 		if err = manager.RestoreActive(t.Context()); err != nil {
 			t.Fatal(err)
@@ -337,7 +342,7 @@ func TestClockSnapshotAlwaysPresent(t *testing.T) {
 	defer db.Close()
 	var registry engine.Registry
 	registry.Register(chess.New())
-	manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 	defer manager.Close()
 	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
 	defer server.Close()
@@ -377,7 +382,7 @@ func TestClockIncrementAndIllegalMoveNoIncrement(t *testing.T) {
 	defer db.Close()
 	var registry engine.Registry
 	registry.Register(chess.New())
-	manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 	defer manager.Close()
 	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
 	defer server.Close()
@@ -442,7 +447,7 @@ func TestClockLateMoveTimesOutBeforeTicker(t *testing.T) {
 	defer db.Close()
 	var registry engine.Registry
 	registry.Register(chess.New())
-	manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 	defer manager.Close()
 	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
 	defer server.Close()
@@ -487,7 +492,7 @@ func TestClockPauseResumeAndRestoreKeepsPause(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		manager := NewManager(t.Context(), db, &registry, zap.NewNop())
+		manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 		t.Cleanup(manager.Close)
 		if err = manager.RestoreActive(t.Context()); err != nil {
 			t.Fatal(err)
@@ -598,6 +603,8 @@ func TestClockPauseResumeAndRestoreKeepsPause(t *testing.T) {
 	if resumed.Clock.Paused {
 		t.Fatal("clock still paused after resume")
 	}
+	// A local WS round trip can be shorter than the clock's millisecond unit.
+	time.Sleep(15 * time.Millisecond)
 	w.send(action("after-resume", 1, "e2e4"))
 	expectAck(t, w, "after-resume", 2)
 	moved := w.game(2)
@@ -611,4 +618,262 @@ func TestClockPauseResumeAndRestoreKeepsPause(t *testing.T) {
 	if err := json.Unmarshal(active[0].Match.ControlJSON, &ctl); err != nil || ctl.Paused {
 		t.Fatalf("control still paused after resume: %s (%v)", active[0].Match.ControlJSON, err)
 	}
+}
+
+type gatedDecision struct {
+	ctx  context.Context
+	req  bot.DecideRequest
+	move chan string
+}
+
+type gatedBot chan gatedDecision
+
+func (gatedBot) Name() string { return "gated test bot" }
+
+func (b gatedBot) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessage, error) {
+	d := gatedDecision{ctx: ctx, req: req, move: make(chan string, 1)}
+	select {
+	case b <- d:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case uci := <-d.move:
+		return json.Marshal(map[string]string{"uci": uci})
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func expectDecision(t *testing.T, decisions gatedBot, seat engine.SeatID) gatedDecision {
+	t.Helper()
+	select {
+	case d := <-decisions:
+		if d.req.SeatID != seat {
+			t.Fatalf("bot thinking for %s, want %s", d.req.SeatID, seat)
+		}
+		return d
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no bot decision started for %s", seat)
+		return gatedDecision{}
+	}
+}
+
+func expectCanceled(t *testing.T, d gatedDecision) {
+	t.Helper()
+	select {
+	case <-d.ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatalf("decision for %s was not canceled", d.req.SeatID)
+	}
+}
+
+func (c testClient) roomState() protocol.RoomState {
+	c.t.Helper()
+	var state protocol.RoomState
+	if err := json.Unmarshal(c.read("room.state").Payload, &state); err != nil {
+		c.t.Fatal(err)
+	}
+	return state
+}
+
+func startAllBots(t *testing.T, db *store.Store, manager *Manager, server *httptest.Server, req protocol.CreateRoomRequest) (testClient, string, store.GuestAuth) {
+	t.Helper()
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := manager.Create(host.User, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := (testClient{t: t}).join(server.URL, created.ID, host.Token, spectator)
+	c.roomState()
+	for i := range created.SeatCount {
+		c.send(protocol.WSEnvelope{
+			Type: "room.seat_config", Payload: fmt.Appendf(nil, `{"seatId":"s%d","type":"bot","botLevel":3}`, i),
+		})
+		roster := c.roomState()
+		if s := roster.Seats[i]; s.Type != botSeat || s.UserID != "" || s.BotLevel != 3 {
+			t.Fatalf("seat configuration: %+v", s)
+		}
+	}
+	c.send(protocol.WSEnvelope{Type: "room.start"})
+	if roster := c.roomState(); roster.Status != playing || roster.MyRole != spectator {
+		t.Fatalf("spectator could not start all-bot game: %+v", roster)
+	}
+	return c, created.ID, host
+}
+
+func TestBotPauseGenerationTakeoverAndRestore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bots.db")
+	var engines engine.Registry
+	engines.Register(chess.New())
+	decisions := make(gatedBot, 8)
+	var bots bot.Registry
+	bots.Register("chess", decisions)
+	start := func() (*store.Store, *Manager, *httptest.Server) {
+		t.Helper()
+		db, err := store.Open(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		m := NewManager(t.Context(), db, &engines, zap.NewNop(), bot.NewScheduler(0, 10*time.Second), &bots)
+		t.Cleanup(m.Close)
+		if err = m.RestoreActive(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+		t.Cleanup(server.Close)
+		return db, m, server
+	}
+
+	db, m, srv := start()
+	host, id, guest := startAllBots(t, db, m, srv, protocol.CreateRoomRequest{GameID: "chess"})
+	host.game(1)
+	expectDecision(t, decisions, "s0").move <- "e2e4"
+	host.game(2)
+	old := expectDecision(t, decisions, "s1")
+	host.send(protocol.WSEnvelope{Type: "room.pause"})
+	if roster := host.roomState(); !roster.Paused {
+		t.Fatal("all-bot match did not pause")
+	}
+	host.game(2)
+	expectCanceled(t, old)
+	select {
+	case d := <-decisions:
+		t.Fatalf("paused room started a decision for %s", d.req.SeatID)
+	default:
+	}
+	host.send(protocol.WSEnvelope{Type: "room.resume"})
+	if roster := host.roomState(); roster.Paused {
+		t.Fatal("all-bot match did not resume")
+	}
+	host.game(2)
+	fresh := expectDecision(t, decisions, "s1")
+
+	actor := m.lookup(id)
+	if !actor.submit(t.Context(), roomCommand{
+		kind: "bot_action", seatID: "s1", version: 2, botGen: 0, action: json.RawMessage(`{"uci":"e7e5"}`),
+	}) {
+		t.Fatal("room stopped")
+	}
+	if _, ok := m.Get(t.Context(), id); !ok {
+		t.Fatal("room stopped before draining commands")
+	}
+	matches, err := db.LoadActiveMatches(t.Context())
+	if err != nil || len(matches) != 1 || matches[0].Match.Version != 2 {
+		t.Fatalf("stale bot reply advanced the game: %+v (%v)", matches, err)
+	}
+	fresh.move <- "e7e5"
+	host.game(3)
+	beforeRestart := expectDecision(t, decisions, "s0")
+
+	m.Close()
+	expectCanceled(t, beforeRestart)
+	srv.Close()
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, m, srv = start()
+	host = (testClient{t: t}).join(srv.URL, id, guest.Token, spectator)
+	if state := host.roomState(); !state.Paused {
+		t.Fatal("restored all-bot match did not wait paused")
+	}
+	if game := host.game(3); !game.Clock.Paused {
+		t.Fatal("restored all-bot clock was running")
+	}
+	host.send(protocol.WSEnvelope{Type: "room.resume"})
+	host.roomState()
+	host.game(3)
+	replaced := expectDecision(t, decisions, "s0")
+	host.send(protocol.WSEnvelope{Type: "seat.takeover", Payload: json.RawMessage(`{"seatId":"s0"}`)})
+	roster := host.roomState()
+	if roster.MySeatID != "s0" || roster.MyRole != player || roster.SpectatorCount != 0 ||
+		roster.Seats[0].UserID != guest.ID || !roster.Seats[0].Online {
+		t.Fatalf("takeover did not bind the connection: %+v", roster)
+	}
+	var legal []string
+	if err = json.Unmarshal(host.game(3).LegalActions, &legal); err != nil || !slices.Contains(legal, "g1f3") {
+		t.Fatalf("new player did not see legal moves: %v (%v)", legal, err)
+	}
+	expectCanceled(t, replaced)
+	matches, err = db.LoadActiveMatches(t.Context())
+	if err != nil || len(matches) != 1 || matches[0].Match.Version != 3 {
+		t.Fatalf("takeover did not keep the match version: %+v (%v)", matches, err)
+	}
+	var persisted []protocol.Seat
+	if err = json.Unmarshal(matches[0].Match.PlayersJSON, &persisted); err != nil ||
+		persisted[0].UserID != guest.ID || persisted[0].Type != human {
+		t.Fatalf("takeover was not persisted before next move: %+v (%v)", persisted, err)
+	}
+	host.send(action("after-takeover", 3, "g1f3"))
+	expectAck(t, host, "after-takeover", 4)
+	host.game(4)
+	expectDecision(t, decisions, "s1")
+
+	m.Close()
+	srv.Close()
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, srv = start()
+	expectDecision(t, decisions, "s1")
+	reconnected := (testClient{t: t}).join(srv.URL, id, guest.Token, player)
+	if state := reconnected.roomState(); state.MySeatID != "s0" || state.Seats[0].UserID != guest.ID || state.Seats[0].Type != human {
+		t.Fatalf("restored takeover: %+v", state)
+	}
+	reconnected.game(4)
+	watching := (testClient{t: t}).join(srv.URL, id, guest.Token, spectator)
+	watching.roomState()
+	watching.game(4)
+	watching.send(protocol.WSEnvelope{Type: "seat.takeover", Payload: json.RawMessage(`{"seatId":"s1"}`)})
+	if frame := watching.read("error"); frame.Code != "forbidden" {
+		t.Fatalf("second seat was not denied: %+v", frame)
+	}
+}
+
+func TestGuandanAllBotsWithPublicSpectator(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "guandan-bots.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var engines engine.Registry
+	engines.Register(guandan.New())
+	var bots bot.Registry
+	bots.Register("guandan", guandan_ai.New())
+	m := NewManager(t.Context(), db, &engines, zap.NewNop(), bot.NewScheduler(0, time.Second), &bots)
+	t.Cleanup(m.Close)
+	server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	t.Cleanup(server.Close)
+	viewer, id, _ := startAllBots(t, db, m, server, protocol.CreateRoomRequest{
+		GameID: "guandan", Config: json.RawMessage(`{"roundsMode":"single"}`),
+	})
+	for version := int64(1); version < 400; version++ {
+		game := viewer.game(version)
+		var view struct {
+			Hand       []guandan.Card        `json:"hand"`
+			HandCounts map[engine.SeatID]int `json:"handCounts"`
+		}
+		if err = json.Unmarshal(game.View, &view); err != nil || view.Hand == nil || len(view.Hand) != 0 || len(view.HandCounts) != 4 ||
+			string(game.LegalActions) != "[]" || strings.Contains(string(game.View), `"dealKey"`) ||
+			strings.Contains(string(game.View), `"hands"`) || strings.Contains(string(game.View), `"seed"`) {
+			t.Fatalf("spectator received private or malformed state: %s (%v)", game.View, err)
+		}
+		if game.Result.Finished {
+			replay, replayErr := db.LoadReplay(t.Context(), id)
+			if replayErr != nil || replay.Match.Version != version || len(replay.Events) != int(version-1) {
+				t.Fatalf("finished bot match was not committed: %+v (%v)", replay.Match, replayErr)
+			}
+			for _, event := range replay.Events {
+				if !strings.HasPrefix(event.ActionID, "bot:") {
+					t.Fatalf("expected an engine action from a bot, got %q", event.ActionID)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("all-bot Guandan match failed to finish within 400 versions")
 }

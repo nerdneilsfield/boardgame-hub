@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/uci"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
@@ -62,7 +66,16 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	var registry engine.Registry
 	registry.Register(chess.New())
 	registry.Register(guandan.New())
-	rooms := room.NewManager(ctx, st, &registry, logger)
+	var bots bot.Registry
+	bots.Register("guandan", guandan_ai.New())
+	if pool := registerUCI(logger, &bots, "chess", "stockfish", opts.stockfishPath, ""); pool != nil {
+		defer func() { _ = pool.Close() }()
+	}
+	if pool := registerUCI(logger, &bots, "xiangqi", "pikafish", opts.pikafishPath, opts.pikafishNNUE); pool != nil {
+		defer func() { _ = pool.Close() }()
+	}
+	scheduler := bot.NewScheduler(400*time.Millisecond, 5*time.Second)
+	rooms := room.NewManager(ctx, st, &registry, logger, scheduler, &bots)
 	defer rooms.Close()
 	if err = rooms.RestoreActive(ctx); err != nil {
 		return err
@@ -96,6 +109,23 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 		}
 		return <-errCh
 	}
+}
+
+func registerUCI(logger *zap.Logger, bots *bot.Registry, gameID, name, path, evalFile string) *uci.Pool {
+	if path == "" {
+		if local, err := exec.LookPath("./engines/" + name); err == nil {
+			path = local
+		} else {
+			path = name
+		}
+	}
+	pool, err := uci.NewPool(uci.Config{BinaryPath: path, EvalFile: evalFile})
+	if err != nil {
+		logger.Info("using fallback bot", zap.String("game", gameID), zap.String("engine", path), zap.Error(err))
+		return nil
+	}
+	bots.Register(gameID, pool)
+	return pool
 }
 
 func newHTTPMux(st *store.Store, rooms *room.Manager, registry *engine.Registry, logger *zap.Logger) *http.ServeMux {

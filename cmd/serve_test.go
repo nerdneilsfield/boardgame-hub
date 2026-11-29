@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
@@ -36,7 +38,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *store.Store) {
 	var registry engine.Registry
 	registry.Register(chess.New())
 	registry.Register(guandan.New())
-	manager := room.NewManager(t.Context(), db, &registry, zap.NewNop())
+	manager := room.NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
 	t.Cleanup(manager.Close)
 	server := httptest.NewServer(newHTTPMux(db, manager, &registry, zap.NewNop()))
 	t.Cleanup(server.Close)
@@ -313,4 +315,21 @@ func TestRootServesPlaceholderWhenNotBuilt(t *testing.T) {
 	if status, _ := doRequest(t, server, http.MethodGet, "/healthz", ""); status != http.StatusOK {
 		t.Fatalf("healthz shadowed by web handler: %d", status)
 	}
+}
+
+func TestRegisterUCISelectsConfiguredBinaryOrFallback(t *testing.T) {
+	var bots bot.Registry
+	logger := zap.NewNop()
+	missing := filepath.Join(t.TempDir(), "missing-engine")
+	if pool := registerUCI(logger, &bots, "chess", "stockfish", missing, ""); pool != nil {
+		t.Fatal("registered a nonexistent engine")
+	}
+	if _, ok := bots.Lookup("chess").(bot.FallbackBot); !ok {
+		t.Fatal("missing engine did not leave the built-in fallback")
+	}
+	pool := registerUCI(logger, &bots, "xiangqi", "pikafish", os.Args[0], "/tmp/weights.nnue")
+	if pool == nil || bots.Lookup("xiangqi") != pool {
+		t.Fatal("configured binary was not registered")
+	}
+	t.Cleanup(func() { _ = pool.Close() })
 }
