@@ -50,7 +50,6 @@ dockers_v2:
     ids:
       - boardgame-hub
     images:
-      - nerdneils/boardgame-hub
       - ghcr.io/nerdneilsfield/boardgame-hub
     tags:
       - "{{ .Tag }}"
@@ -71,6 +70,9 @@ dockers_v2:
 
 checksum:
   name_template: "checksums.txt"
+
+docker_digest:
+  name_template: "digests.txt"
 
 changelog:
   sort: asc

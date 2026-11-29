@@ -3,7 +3,8 @@ pkg := "github.com/nerdneilsfield/boardgame-hub"
 version := `git describe --tags --always --dirty 2>/dev/null || echo dev`
 commit := `git rev-parse --short HEAD 2>/dev/null || echo none`
 date := `date -u +%Y-%m-%dT%H:%M:%SZ`
-ldflags := "-X {{pkg}}/internal/buildinfo.Version={{version}} -X {{pkg}}/internal/buildinfo.Commit={{commit}} -X {{pkg}}/internal/buildinfo.Date={{date}}"
+buildinfo := pkg + "/internal/buildinfo"
+ldflags := "-X " + buildinfo + ".Version=" + version + " -X " + buildinfo + ".Commit=" + commit + " -X " + buildinfo + ".Date=" + date
 
 # 列出所有可用的命令
 default:
@@ -19,7 +20,7 @@ build-web:
     rsync -a --delete --exclude 'placeholder.txt' web/dist/ internal/web/dist/
 
 # 先构建前端，再编译单一二进制
-build-all: build-web build
+build-all: build-web && build
 
 # 安装 Golang 二进制文件
 install:
@@ -30,7 +31,7 @@ run:
     go run -ldflags '{{ldflags}}' .
 
 # 运行测试并显示覆盖率
-test: clean
+test:
     CGO_ENABLED=0 go test --cover -parallel=1 -v -coverprofile=coverage.out ./...
     go tool cover -func=coverage.out | sort -rnk3
 
@@ -67,13 +68,16 @@ vet:
 lint:
     golangci-lint run -c .golangci.yml
 
-# 运行全部检查（fmt、lint、vet、test、release config）
-check: fmt-check lint vet test release-check
+# 安装前端依赖，构建单一二进制并运行 CI 检查
+check:
+    npm --prefix web ci
+    just build-all
+    just fmt-check lint vet test release-check
 
 # 校验 goreleaser 配置
 release-check:
     goreleaser check
 
-# 测试发布
+# 构建本地发布快照，无需 Docker
 release-test:
-    goreleaser release --snapshot --clean
+    goreleaser release --snapshot --clean --skip=docker

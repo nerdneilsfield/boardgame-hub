@@ -18,7 +18,8 @@ build-web: ## build the web frontend and sync it into internal/web/dist (keeps p
 	npm --prefix web run build
 	rsync -a --delete --exclude 'placeholder.txt' web/dist/ internal/web/dist/
 
-build-all: build-web build ## build frontend then the single-binary server
+build-all: build-web ## build frontend then the single-binary server
+	$(MAKE) build
 
 install: ## install the app
 	go install -ldflags '$(LDFLAGS)' .
@@ -26,7 +27,7 @@ install: ## install the app
 run: ## run the app
 	go run -ldflags '$(LDFLAGS)' .
 
-test: clean ## display test coverage
+test: ## display test coverage
 	CGO_ENABLED=0 go test --cover -parallel=1 -v -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | sort -rnk3
 
@@ -56,10 +57,13 @@ vet: ## run go vet
 lint: ## run golangci-lint
 	golangci-lint run -c .golangci.yml
 
-check: fmt-check lint vet test release-check ## run all checks
+check: ## install frontend dependencies, build the server and run CI checks
+	npm --prefix web ci
+	$(MAKE) build-all
+	$(MAKE) fmt-check lint vet test release-check
 
 release-check: ## validate goreleaser config
 	goreleaser check
 
-release-test: ## test release
-	goreleaser release --snapshot --clean
+release-test: ## build a snapshot release without Docker
+	goreleaser release --snapshot --clean --skip=docker
