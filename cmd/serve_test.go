@@ -474,3 +474,138 @@ func TestRegisterUCISelectsConfiguredBinaryOrFallback(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pool.Close() })
 }
+
+func TestVersionEndpoint(t *testing.T) {
+	server, _ := newTestServer(t)
+	status, body := doRequest(t, server, http.MethodGet, "/api/version", "")
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	var resp protocol.VersionResponse
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("decode: %v (%s)", err, body)
+	}
+	if resp.Version == "" || resp.Commit == "" || resp.BuiltAt == "" || resp.GoVersion == "" {
+		t.Fatalf("version response has an empty field: %+v", resp)
+	}
+	if !strings.HasPrefix(resp.GoVersion, "go") {
+		t.Fatalf("goVersion = %q, want a go toolchain version", resp.GoVersion)
+	}
+	// Keys must match the documented contract exactly.
+	for _, key := range []string{`"version"`, `"commit"`, `"builtAt"`, `"goVersion"`} {
+		if !strings.Contains(body, key) {
+			t.Fatalf("body lacks %s: %s", key, body)
+		}
+	}
+}
+
+func TestHelpSmoke(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"serve", "--help"}} {
+		var out bytes.Buffer
+		root := NewRootCmd()
+		root.SetOut(&out)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("%v: no Usage in help: %q", args, out.String())
+		}
+	}
+	var out bytes.Buffer
+	root := NewRootCmd()
+	root.SetOut(&out)
+	root.SetArgs([]string{"serve", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--addr", "--db", "--stockfish", "--pikafish", "--pikafish-nnue"} {
+		if !strings.Contains(out.String(), flag) {
+			t.Fatalf("serve --help lacks %s: %s", flag, out.String())
+		}
+	}
+}
+
+func TestResolveEnginePathOrder(t *testing.T) {
+	t.Setenv(engineEnvVar("stockfish"), "")
+	t.Setenv("PATH", "")
+
+	if got := resolveEnginePath("/explicit/stockfish", "stockfish"); got != "/explicit/stockfish" {
+		t.Fatalf("flag must win: %q", got)
+	}
+	t.Setenv(engineEnvVar("stockfish"), "/from/env/stockfish")
+	if got := resolveEnginePath("", "stockfish"); got != "/from/env/stockfish" {
+		t.Fatalf("env must win over dirs: %q", got)
+	}
+	if got := resolveEnginePath("/explicit/stockfish", "stockfish"); got != "/explicit/stockfish" {
+		t.Fatalf("flag must beat env: %q", got)
+	}
+	t.Setenv(engineEnvVar("stockfish"), "")
+
+	// ./engines/<name> with a relative PATH hit resolves relative to cwd.
+	dir := t.TempDir()
+	engines := filepath.Join(dir, "engines")
+	if err := os.MkdirAll(engines, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(engines, "stockfish")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	// filepath.Join cleans the ./ prefix, so the hit is the relative
+	// "engines/stockfish" (a slash in the name keeps it out of $PATH search).
+	if got := resolveEnginePath("", "stockfish"); got != filepath.Join(localEnginesDir, "stockfish") {
+		t.Fatalf("./engines lookup: %q, want %q", got, filepath.Join(localEnginesDir, "stockfish"))
+	}
+
+	// Nothing found anywhere: fall back to the bare name for a clear error.
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveEnginePath("", "stockfish"); got != "stockfish" {
+		t.Fatalf("bare-name fallback: %q", got)
+	}
+}
+
+func TestResolveNNUEOrder(t *testing.T) {
+	t.Setenv(engineEnvVar(pikafishNNUEName), "")
+	if got := resolveNNUE("/explicit.nnue", "/anywhere/pikafish"); got != "/explicit.nnue" {
+		t.Fatalf("flag must win: %q", got)
+	}
+	t.Setenv(engineEnvVar(pikafishNNUEName), "/from/env.nnue")
+	if got := resolveNNUE("", "/anywhere/pikafish"); got != "/from/env.nnue" {
+		t.Fatalf("env must win: %q", got)
+	}
+	if got := resolveNNUE("/explicit.nnue", "/anywhere/pikafish"); got != "/explicit.nnue" {
+		t.Fatalf("flag must beat env: %q", got)
+	}
+	t.Setenv(engineEnvVar(pikafishNNUEName), "")
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, pikafishNNUEName), []byte("net"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	// Next to the binary beats ./engines/pikafish.nnue.
+	if err := os.MkdirAll(filepath.Join(dir, localEnginesDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, localEnginesDir, pikafishNNUEName), []byte("local"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveNNUE("", filepath.Join(dir, "pikafish")); got != filepath.Join(dir, pikafishNNUEName) {
+		t.Fatalf("binary-dir nnue must win: %q", got)
+	}
+	// Without a sibling file, ./engines is used.
+	if got := resolveNNUE("", filepath.Join(t.TempDir(), "pikafish")); got != filepath.Join(localEnginesDir, pikafishNNUEName) {
+		t.Fatalf("./engines nnue: %q", got)
+	}
+	// Nothing found: empty, so the engine keeps its default network.
+	if err := os.Remove(filepath.Join(dir, localEnginesDir, pikafishNNUEName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveNNUE("", filepath.Join(t.TempDir(), "pikafish")); got != "" {
+		t.Fatalf("no nnue must be empty: %q", got)
+	}
+}

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/uci"
+	"github.com/nerdneilsfield/boardgame-hub/internal/buildinfo"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
@@ -118,13 +122,66 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	}
 }
 
-func registerUCI(logger *zap.Logger, bots *bot.Registry, gameID, name, path, evalFile string) *uci.Pool {
-	if path == "" {
-		if local, err := exec.LookPath("./engines/" + name); err == nil {
-			path = local
-		} else {
-			path = name
+// Engine discovery order, shared by every UCI engine: an explicit flag, the
+// BOARDGAME_HUB_<NAME> environment variable, a bundled ./engines/<name>, the
+// container mount /engines/<name>, and finally $PATH.
+const (
+	enginesDirEnvPrefix = "BOARDGAME_HUB_"
+	localEnginesDir     = "./engines"
+	systemEnginesDir    = "/engines"
+	pikafishNNUEName    = "pikafish.nnue"
+)
+
+// engineEnvVar maps an engine name to its BOARDGAME_HUB_* variable.
+func engineEnvVar(name string) string {
+	return enginesDirEnvPrefix + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// resolveEnginePath applies the discovery order for a UCI engine. A non-empty
+// flag path is returned untouched so the pool can report a precise error.
+func resolveEnginePath(flagPath, name string) string {
+	if flagPath != "" {
+		return flagPath
+	}
+	if env := strings.TrimSpace(os.Getenv(engineEnvVar(name))); env != "" {
+		return env
+	}
+	for _, dir := range []string{localEnginesDir, systemEnginesDir} {
+		candidate := filepath.Join(dir, name)
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
 		}
+	}
+	return name
+}
+
+// resolveNNUE locates the Pikafish evaluation file when neither the flag nor
+// BOARDGAME_HUB_PIKAFISH_NNUE names one: next to the pikafish binary first,
+// then the bundled and container engine directories. It returns "" when no
+// file exists so the engine keeps its embedded or default network.
+func resolveNNUE(flagNNUE, pikafishPath string) string {
+	if flagNNUE != "" {
+		return flagNNUE
+	}
+	if env := strings.TrimSpace(os.Getenv(engineEnvVar(pikafishNNUEName))); env != "" {
+		return env
+	}
+	candidates := []string{filepath.Join(localEnginesDir, pikafishNNUEName), filepath.Join(systemEnginesDir, pikafishNNUEName)}
+	// Next to the resolved binary (e.g. /engines/pikafish -> /engines/pikafish.nnue);
+	// a bare name on $PATH yields ./pikafish.nnue, which simply will not exist.
+	candidates = append([]string{filepath.Join(filepath.Dir(pikafishPath), pikafishNNUEName)}, candidates...)
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func registerUCI(logger *zap.Logger, bots *bot.Registry, gameID, name, flagPath, evalFile string) *uci.Pool {
+	path := resolveEnginePath(flagPath, name)
+	if name == "pikafish" {
+		evalFile = resolveNNUE(evalFile, path)
 	}
 	pool, err := uci.NewPool(uci.Config{BinaryPath: path, EvalFile: evalFile})
 	if err != nil {
@@ -140,6 +197,11 @@ func newHTTPMux(st *store.Store, rooms *room.Manager, registry *engine.Registry,
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, protocol.VersionResponse{
+			Version: buildinfo.Version, Commit: buildinfo.Commit, BuiltAt: buildinfo.Date, GoVersion: runtime.Version(),
+		})
 	})
 
 	mux.HandleFunc("POST /api/guest", func(w http.ResponseWriter, r *http.Request) {

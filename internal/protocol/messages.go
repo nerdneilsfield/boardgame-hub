@@ -26,6 +26,15 @@ type UserResponse struct {
 	Nickname string `json:"nickname"`
 }
 
+// VersionResponse is returned by GET /api/version. Values come from
+// -ldflags at build time; goVersion is the toolchain that built the binary.
+type VersionResponse struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuiltAt   string `json:"builtAt"`
+	GoVersion string `json:"goVersion"`
+}
+
 // ErrorResponse is a standard JSON error body for HTTP endpoints.
 type ErrorResponse struct {
 	Code    string `json:"code"`
