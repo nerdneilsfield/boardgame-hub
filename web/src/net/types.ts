@@ -24,8 +24,13 @@ export interface TimeControl {
 
 export interface CreateRoomRequest {
   gameId: GameId
-  config?: object
+  /** 游戏私有配置：掼蛋为 { roundsMode: "upgrade" | "single" }。 */
+  config?: GuandanConfig
   timeControl?: TimeControl | null
+}
+
+export interface GuandanConfig {
+  roundsMode: "upgrade" | "single"
 }
 
 export interface GuestIdentity {
@@ -113,3 +118,35 @@ export type ServerFrame =
   | { type: "game.state"; roomId: string; payload: GameStatePayload }
   | { type: "action.ack"; roomId: string; actionId: string; currentVersion: number }
   | { type: "error"; roomId: string; actionId: string; currentVersion: number; code: string; message: string }
+
+// ---- 历史对局 / 回放 ----
+
+export type MatchStatus = "playing" | "finished" | "aborted"
+
+export interface MatchSummary {
+  id: string
+  gameId: GameId
+  status: MatchStatus
+  /** 终局原因；进行中为空字符串。 */
+  reason: string
+  /** 最后一步的 version，即步数。 */
+  version: number
+  createdAt: number
+  finishedAt?: number
+  seats?: { seatId: string; userId: string; nickname: string }[]
+  result?: GameResult | null
+}
+
+export interface ReplayFrame {
+  version: number
+  seatId?: string
+  action?: unknown
+  event?: unknown
+  view: unknown
+  result?: GameResult
+}
+
+export interface ReplayResponse {
+  match: MatchSummary
+  frames: ReplayFrame[]
+}

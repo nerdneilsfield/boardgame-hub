@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import type { Role } from "./net/types"
 import { Lobby } from "./pages/Lobby"
+import { Replay } from "./pages/Replay"
 import { Room } from "./pages/Room"
 
 function usePathname(): string {
@@ -13,7 +14,7 @@ function usePathname(): string {
   return path
 }
 
-/** 轻量路径匹配：/ 、/rooms/:id、/replay/:id（预留）。 */
+/** 轻量路径匹配：/ 、/rooms/:id、/replay/:id。 */
 function matchRoute(path: string) {
   const rooms = /^\/rooms\/([^/]+)$/.exec(path)
   if (rooms) return { page: "room" as const, id: decodeURIComponent(rooms[1]!) }
@@ -28,13 +29,6 @@ export function App() {
   const role: Role = new URLSearchParams(window.location.search).get("role") === "spectator" ? "spectator" : "player"
 
   if (route.page === "room") return <Room roomId={route.id} role={role} />
-  if (route.page === "replay") {
-    return (
-      <div className="mx-auto max-w-4xl px-4 py-6">
-        <h1 className="text-xl font-semibold text-gray-900">对局回放</h1>
-        <p className="mt-2 text-sm text-gray-500">回放功能即将上线（对局 {route.id}）。</p>
-      </div>
-    )
-  }
+  if (route.page === "replay") return <Replay matchId={route.id} />
   return <Lobby />
 }

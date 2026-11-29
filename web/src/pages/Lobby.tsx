@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
-import { createRoom, ensureGuest, listRooms } from "../net/api"
+import { createRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
-import type { GameId, RoomSummary, TimeControl } from "../net/types"
+import type { GameId, GuandanConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
 import { Button } from "../components/Button"
 
@@ -9,6 +9,22 @@ export const GAME_LABELS: Record<GameId, string> = {
   chess: "国际象棋",
   xiangqi: "中国象棋",
   guandan: "掼蛋",
+}
+
+const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
+  playing: "进行中",
+  finished: "已结束",
+  aborted: "已中止",
+}
+
+const MATCH_REASON_LABELS: Record<string, string> = {
+  checkmate: "将死",
+  stalemate: "逼和",
+  resign: "投降",
+  timeout: "超时",
+  guandan_win: "掼蛋完赛",
+  xiangqi_win: "象棋胜",
+  aborted: "中止",
 }
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
@@ -30,7 +46,8 @@ function sameTimeControl(a: TimeControl | null, b: TimeControl | null): boolean 
   return a.initialMs === b.initialMs && a.incrementMs === b.incrementMs
 }
 
-function formatTime(createdAt: number): string {
+function formatTime(createdAt: number | undefined): string {
+  if (!createdAt) return ""
   const d = new Date(createdAt)
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
 }
@@ -48,7 +65,10 @@ export function Lobby() {
   const [nickname, setNicknameInput] = useState(guest?.nickname ?? "")
   const [rooms, setRooms] = useState<RoomSummary[]>([])
   const [listError, setListError] = useState<string | null>(null)
+  const [matches, setMatches] = useState<MatchSummary[]>([])
+  const [matchesError, setMatchesError] = useState<string | null>(null)
   const [gameId, setGameId] = useState<GameId>("chess")
+  const [roundsMode, setRoundsMode] = useState<GuandanConfig["roundsMode"]>("upgrade")
   const [timeControl, setTimeControl] = useState<TimeControl | null>(PRESETS[0]!.value)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -70,25 +90,44 @@ export function Lobby() {
     }
   }
 
+  const refreshMatches = async () => {
+    try {
+      setMatches(await listMatches())
+      setMatchesError(null)
+    } catch (err) {
+      setMatchesError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   useEffect(() => {
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 5000)
+    void refreshMatches()
+    const timer = window.setInterval(() => {
+      void refresh()
+      void refreshMatches()
+    }, 5000)
     return () => window.clearInterval(timer)
   }, [])
+
+  const buildRequest = () => ({
+    gameId,
+    config: gameId === "guandan" ? { roundsMode } : undefined,
+    timeControl: gameId === "guandan" ? null : timeControl,
+  })
 
   const handleCreate = async () => {
     if (!guest || creating) return
     setCreating(true)
     setCreateError(null)
     try {
-      const room = await createRoom({ gameId, timeControl }, guest.token)
+      const room = await createRoom(buildRequest(), guest.token)
       navigate(`/rooms/${room.id}`)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         // token 失效：重建访客后再试一次
         try {
           const g = await ensureGuest()
-          const room = await createRoom({ gameId, timeControl }, g.token)
+          const room = await createRoom(buildRequest(), g.token)
           navigate(`/rooms/${room.id}`)
           return
         } catch (err2) {
@@ -137,33 +176,52 @@ export function Lobby() {
               className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2"
             >
               <option value="chess">国际象棋</option>
-              <option value="xiangqi" disabled>
-                中国象棋（即将支持）
-              </option>
-              <option value="guandan" disabled>
-                掼蛋（即将支持）
-              </option>
+              <option value="xiangqi">中国象棋</option>
+              <option value="guandan">掼蛋</option>
             </select>
           </label>
-          <div className="text-sm text-gray-700 sm:col-span-2">
-            时间控制
-            <div className="mt-1 flex flex-wrap gap-2">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => setTimeControl(p.value)}
-                  className={`rounded-md border px-3 py-2 text-sm ${
-                    sameTimeControl(timeControl, p.value)
-                      ? "border-blue-600 bg-blue-50 text-blue-700"
-                      : "border-gray-300 hover:bg-gray-50"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+          {gameId === "guandan" ? (
+            <div className="text-sm text-gray-700 sm:col-span-2">
+              赛制
+              <div className="mt-1 flex flex-wrap gap-2">
+                {(
+                  [
+                    ["upgrade", "升级赛（2→A）"],
+                    ["single", "单局快速"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setRoundsMode(mode)}
+                    className={`rounded-md border px-3 py-2 text-sm ${
+                      roundsMode === mode ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="text-sm text-gray-700 sm:col-span-2">
+              时间控制
+              <div className="mt-1 flex flex-wrap gap-2">
+                {PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setTimeControl(p.value)}
+                    className={`rounded-md border px-3 py-2 text-sm ${
+                      sameTimeControl(timeControl, p.value) ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         {createError && <p className="mt-2 text-sm text-red-600">{createError}</p>}
         <div className="mt-4">
@@ -221,6 +279,50 @@ export function Lobby() {
                 </Button>
               </li>
             ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-8">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-gray-900">历史对局 / 回放</h2>
+          <Button size="sm" variant="ghost" onClick={() => void refreshMatches()}>
+            刷新
+          </Button>
+        </div>
+        {matchesError && <p className="mb-2 text-sm text-red-600">{matchesError}</p>}
+        {matches.length === 0 ? (
+          <p className="text-sm text-gray-500">暂无历史对局。</p>
+        ) : (
+          <ul className="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+            {matches.map((m) => {
+              const replayable = m.status !== "playing"
+              return (
+                <li key={m.id} className="flex flex-wrap items-center gap-3 px-4 py-3" data-match-id={m.id}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-mono text-gray-900">{m.id}</span>
+                      <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700">{GAME_LABELS[m.gameId] ?? m.gameId}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-xs ${
+                          m.status === "playing" ? "bg-green-100 text-green-800" : m.status === "finished" ? "bg-gray-100 text-gray-600" : "bg-yellow-100 text-yellow-800"
+                        }`}
+                      >
+                        {MATCH_STATUS_LABELS[m.status] ?? m.status}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-xs text-gray-500">
+                      第 {m.version} 手
+                      {m.reason && <span> · {MATCH_REASON_LABELS[m.reason] ?? m.reason}</span>}
+                      {m.createdAt && <span> · {formatTime(m.createdAt)}</span>}
+                    </div>
+                  </div>
+                  <Button size="sm" disabled={!replayable} onClick={() => navigate(`/replay/${m.id}`)}>
+                    回放
+                  </Button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>

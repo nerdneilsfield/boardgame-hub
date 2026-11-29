@@ -1,0 +1,238 @@
+import { useEffect, useState } from "react"
+import { Button } from "../components/Button"
+import { GameStage } from "../components/GameStage"
+import { patternLabel, type GuandanView } from "../games/guandan/model"
+import { ApiError, getReplay } from "../net/api"
+import type { GameResult, ReplayFrame, ReplayResponse } from "../net/types"
+import { GAME_LABELS, navigate } from "./Lobby"
+
+const STEP_MS = 800
+
+interface ReplayProps {
+  matchId: string
+}
+
+type Load =
+  | { kind: "loading" }
+  | { kind: "forbidden" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; data: ReplayResponse }
+
+/** 把当前帧的 action / event 转成一句话描述；后端事件结构未知时退化为 JSON 片段。 */
+export function describeFrame(frame: ReplayFrame): string {
+  const who = frame.seatId ? `${frame.seatId} ` : ""
+  const ev = frame.event
+  if (ev && typeof ev === "object") {
+    const e = ev as { type?: string; cards?: unknown[]; fromSeat?: string; toSeat?: string; uci?: string; pattern?: { type?: string; bombTier?: number; length?: number; mainRank?: number } }
+    switch (e.type) {
+      case "play":
+        return `${who}出牌（${e.cards?.length ?? 0} 张${e.pattern ? `，${patternLabel(e.pattern)}` : ""}）`
+      case "pass":
+        return `${who}不出`
+      case "tribute":
+        return `${e.fromSeat ?? ""} 向 ${e.toSeat ?? ""} 进贡`
+      case "return_tribute":
+        return `${e.fromSeat ?? ""} 向 ${e.toSeat ?? ""} 还贡`
+      case "move":
+        return `${who}走子 ${e.uci ?? ""}`
+    }
+    if (e.uci) return `${who}走子 ${e.uci}`
+  }
+  const action = frame.action
+  if (action && typeof action === "object") {
+    const a = action as { type?: string; uci?: string; cards?: unknown[] }
+    switch (a.type) {
+      case "play":
+        return `${who}出牌（${a.cards?.length ?? 0} 张）`
+      case "pass":
+        return `${who}不出`
+      case "tribute":
+        return `${who}进贡`
+      case "return_tribute":
+        return `${who}还贡`
+    }
+    if (a.uci) return `${who}走子 ${a.uci}`
+  }
+  if (typeof action === "string") return `${who}${action}`
+  return `${who}第 ${frame.version} 手`
+}
+
+function describeResult(result: GameResult | undefined): string {
+  if (!result?.finished) return ""
+  if (result.winners.length === 0) return "和棋"
+  return `${result.winners.join("、")} 获胜 · ${result.reason}`
+}
+
+export function Replay({ matchId }: ReplayProps) {
+  const [load, setLoad] = useState<Load>({ kind: "loading" })
+  const [index, setIndex] = useState(0)
+  const [playing, setPlaying] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    setLoad({ kind: "loading" })
+    setIndex(0)
+    setPlaying(false)
+    getReplay(matchId)
+      .then((data) => {
+        if (!cancelled) setLoad({ kind: "ready", data })
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        if (err instanceof ApiError && err.status === 403) {
+          setLoad({ kind: "forbidden" })
+          return
+        }
+        setLoad({ kind: "error", message: err instanceof Error ? err.message : String(err) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [matchId])
+
+  const frames = load.kind === "ready" ? load.data.frames : []
+  const total = frames.length
+
+  // 自动播放：每 800ms 步进一格；到末尾自动停。
+  useEffect(() => {
+    if (!playing) return
+    if (total === 0 || index >= total - 1) {
+      setPlaying(false)
+      return
+    }
+    const timer = window.setInterval(() => setIndex((i) => Math.min(total - 1, i + 1)), STEP_MS)
+    return () => window.clearInterval(timer)
+  }, [playing, total, index])
+
+  const current: ReplayFrame | null = total > 0 ? (frames[Math.min(index, total - 1)] ?? null) : null
+  // 终局横幅只在走到末步时展示。
+  const finalResult = current?.result?.finished ? current.result : undefined
+
+  if (load.kind === "loading") {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-6">
+        <p className="text-sm text-gray-500">正在加载回放…</p>
+      </div>
+    )
+  }
+  if (load.kind === "forbidden") {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-6">
+        <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
+          ← 返回大厅
+        </Button>
+        <div className="mt-6 rounded-lg border border-yellow-300 bg-yellow-50 px-4 py-6 text-center text-yellow-900">对局进行中，暂不可查看回放</div>
+      </div>
+    )
+  }
+  if (load.kind === "error") {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-6">
+        <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
+          ← 返回大厅
+        </Button>
+        <div className="mt-6 rounded-lg border border-red-300 bg-red-50 px-4 py-6 text-center text-red-700">加载回放失败：{load.message}</div>
+      </div>
+    )
+  }
+
+  const { match } = load.data
+  const seatNames = Object.fromEntries((match.seats ?? []).map((s) => [s.seatId, s.nickname]))
+  const canPrev = index > 0
+  const canNext = index < total - 1
+  const showGuandanHands =
+    match.gameId === "guandan" && !!current?.view && typeof current.view === "object" && !!(current.view as GuandanView).hands
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-6" data-replay-index={index} data-replay-total={total}>
+      <header className="mb-4 flex flex-wrap items-center gap-3">
+        <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
+          ← 返回大厅
+        </Button>
+        <h1 className="text-lg font-semibold text-gray-900">
+          对局回放 <span className="font-mono">{match.id}</span>
+        </h1>
+        <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{GAME_LABELS[match.gameId] ?? match.gameId}</span>
+        <span className="text-sm text-gray-500">
+          第 {total === 0 ? 0 : index + 1} / {total} 手
+        </span>
+      </header>
+
+      {finalResult && (
+        <div className="mb-4 rounded-lg bg-gray-900 px-4 py-3 text-white">
+          <div className="text-lg font-semibold">{describeResult(finalResult)}</div>
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div>
+          {current ? (
+            <GameStage
+              key={`${match.id}-${index}`}
+              gameId={match.gameId}
+              view={current.view}
+              legalActions={null}
+              mySeatId=""
+              canMove={false}
+              seatNames={seatNames}
+            />
+          ) : (
+            <div className="rounded-lg border border-dashed border-gray-300 p-10 text-center text-sm text-gray-500">该对局没有可回放的步骤</div>
+          )}
+        </div>
+
+        <aside className="space-y-4">
+          <section className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-3 text-sm font-semibold text-gray-900">回放控制</h2>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, total - 1)}
+              value={index}
+              onChange={(e) => {
+                setPlaying(false)
+                setIndex(Number(e.target.value))
+              }}
+              disabled={total === 0}
+              className="w-full"
+              aria-label="回放进度"
+            />
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" onClick={() => { setPlaying(false); setIndex(0) }} disabled={!canPrev}>
+                ⏮ 首步
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => { setPlaying(false); setIndex((i) => Math.max(0, i - 1)) }} disabled={!canPrev}>
+                ◀ 上一步
+              </Button>
+              <Button size="sm" onClick={() => setPlaying((p) => !p)} disabled={total === 0}>
+                {playing ? "⏸ 暂停" : "▶ 播放"}
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => { setPlaying(false); setIndex((i) => Math.min(total - 1, i + 1)) }} disabled={!canNext}>
+                下一步 ▶
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => { setPlaying(false); setIndex(Math.max(0, total - 1)) }} disabled={!canNext}>
+                末步 ⏭
+              </Button>
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-700 shadow-sm">
+            <h2 className="mb-2 text-sm font-semibold text-gray-900">当前手</h2>
+            {current ? (
+              <>
+                <div className="font-mono text-xs text-gray-500">version {current.version}</div>
+                <div className="mt-1">{describeFrame(current)}</div>
+              </>
+            ) : (
+              <p className="text-gray-500">—</p>
+            )}
+          </section>
+
+          {showGuandanHands && (
+            <p className="text-xs text-gray-500">终局回放：四家手牌已明牌显示。</p>
+          )}
+        </aside>
+      </div>
+    </div>
+  )
+}

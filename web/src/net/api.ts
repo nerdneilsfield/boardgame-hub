@@ -1,4 +1,12 @@
-import type { CreateRoomRequest, GameId, GuestIdentity, MeResponse, RoomSummary } from "./types"
+import type {
+  CreateRoomRequest,
+  GameId,
+  GuestIdentity,
+  MatchSummary,
+  MeResponse,
+  ReplayResponse,
+  RoomSummary,
+} from "./types"
 
 const GUEST_KEY = "boardgame-hub.guest"
 
@@ -97,8 +105,18 @@ export async function getRoom(id: string): Promise<RoomSummary> {
   return request<RoomSummary>("GET", `/api/rooms/${encodeURIComponent(id)}`, undefined, loadGuest()?.token)
 }
 
+export async function listMatches(): Promise<MatchSummary[]> {
+  const data = await request<{ matches: MatchSummary[] }>("GET", "/api/matches", undefined, loadGuest()?.token)
+  return data.matches ?? []
+}
+
+/** 403 表示对局仍在进行，服务端不允许查看回放。 */
+export async function getReplay(id: string): Promise<ReplayResponse> {
+  return request<ReplayResponse>("GET", `/api/matches/${encodeURIComponent(id)}/replay`, undefined, loadGuest()?.token)
+}
+
 function randomNickname(): string {
   return `游客${Math.random().toString(36).slice(2, 6)}`
 }
 
-export type { CreateRoomRequest, GameId, GuestIdentity, MeResponse, RoomSummary }
+export type { CreateRoomRequest, GameId, GuestIdentity, MatchSummary, MeResponse, ReplayResponse, RoomSummary }

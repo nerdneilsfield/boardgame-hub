@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react"
 import { Button } from "../components/Button"
 import { Clock } from "../components/Clock"
-import { ChessBoard, type ChessView } from "../games/chess/ChessBoard"
+import { GameStage } from "../components/GameStage"
+import type { ChessView } from "../games/chess/ChessBoard"
+import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import { getRoom } from "../net/api"
-import type { GameId, GameResult, Role, RoomSummary, Seat } from "../net/types"
+import type { GameResult, Role, RoomSummary, Seat } from "../net/types"
 import { useRoom } from "../store/room"
 import { useSession } from "../store/session"
-import { navigate } from "./Lobby"
+import { GAME_LABELS, navigate } from "./Lobby"
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
   waiting: "等待中",
@@ -67,10 +69,12 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const finished = game?.result?.finished === true
   const canControl = isHost && !!room && room.status !== "finished" && room.status !== "aborted"
   const chessView = game?.view as ChessView | undefined
+  const xiangqiView = game?.view as XiangqiView | undefined
   const iAmActive = !!game && !!room && game.activePlayers.includes(room.mySeatId)
   const mySeatId = room?.mySeatId ?? ""
-  const oppSeatId = chessView ? (mySeatId === chessView.whiteSeat ? chessView.blackSeat : chessView.whiteSeat) : null
-  const legalActions: string[] = Array.isArray(game?.legalActions) ? (game.legalActions as string[]) : []
+  // 双人棋类（国象/中象）的对手席位。
+  const twoSeatView = chessView ? { me: chessView.whiteSeat, other: chessView.blackSeat } : xiangqiView ? { me: xiangqiView.redSeat, other: xiangqiView.blackSeat } : null
+  const oppSeatId = twoSeatView ? (mySeatId === twoSeatView.me ? twoSeatView.other : twoSeatView.me) : null
 
   const canMove = !!room && !!game && room.myRole === "player" && iAmActive && !room.paused && !finished
 
@@ -85,24 +89,32 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
 
   const board = useMemo(() => {
     if (!room) return null
-    switch (room.gameId as GameId) {
-      case "chess":
-        return chessView ? (
-          <ChessBoard view={chessView} legalActions={legalActions} mySeatId={mySeatId} canMove={canMove} onSubmit={(uci) => void submitAction({ uci })} />
-        ) : (
-          <div className="rounded-lg border border-dashed border-gray-300 p-10 text-center text-sm text-gray-500">等待开局…</div>
-        )
-      default:
-        return (
-          <div className="rounded-lg border border-dashed border-gray-300 p-10 text-center text-sm text-gray-500">
-            {room.gameId} 棋盘尚未接入
-          </div>
-        )
-    }
-  }, [room, chessView, game, legalActions, mySeatId, canMove, submitAction])
+    if (!game?.view) return <div className="rounded-lg border border-dashed border-gray-300 p-10 text-center text-sm text-gray-500">等待开局…</div>
+    return (
+      <GameStage
+        gameId={room.gameId}
+        view={game.view}
+        legalActions={game.legalActions}
+        mySeatId={mySeatId}
+        canMove={canMove}
+        seatNames={Object.fromEntries(room.seats.map((s) => [s.seatId, s.nickname]))}
+        onSubmit={(payload) => void submitAction(payload)}
+      />
+    )
+  }, [room, game, mySeatId, canMove, submitAction])
 
   const gameClock = game?.clock ?? null
-  const turnSeat = chessView?.turn ?? null
+  // 棋类行棋方席位 ID；掼蛋没有单一行棋方概念。
+  const turnSeat = chessView?.turn ?? xiangqiView?.turn ?? null
+  const isTwoSeatGame = !!chessView || !!xiangqiView
+  const turnLabel = (() => {
+    if (!turnSeat) return ""
+    if (chessView) return turnSeat === chessView.whiteSeat ? "白方" : "黑方"
+    if (xiangqiView) return turnSeat === xiangqiView.redSeat ? "红方" : "黑方"
+    return ""
+  })()
+  // 棋类步数：国象 moves 为半步数，中象 moves 为完整着数。
+  const moveNumber = chessView ? Math.floor(chessView.moves.length / 2) + 1 : xiangqiView ? xiangqiView.moves.length + 1 : 0
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6">
@@ -114,7 +126,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
           房间 <span className="font-mono">{roomId}</span>
         </h1>
         {summary && (
-          <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{summary.gameId}</span>
+          <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{GAME_LABELS[summary.gameId] ?? summary.gameId}</span>
         )}
         <span
           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${
@@ -151,10 +163,17 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div>
-          {finished && game && (
+          {finished && game && room && (
             <div className="mb-4 rounded-lg bg-gray-900 px-4 py-3 text-white">
-              <div className="text-lg font-semibold">{resultTitle(game.result, room)}</div>
-              <div className="text-sm text-gray-300">{game.result.reason}</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-lg font-semibold">{resultTitle(game.result, room)}</div>
+                  <div className="text-sm text-gray-300">{game.result.reason}</div>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => navigate(`/replay/${room.id}`)}>
+                  查看回放
+                </Button>
+              </div>
             </div>
           )}
           {room?.paused && (
@@ -163,16 +182,16 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
           {board}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
             <div className="flex items-center gap-3">
-              {chessView && room && (
+              {isTwoSeatGame && room && (
                 <>
                   <Clock clock={gameClock} seatId={mySeatId} label="我" />
                   {oppSeatId && <Clock clock={gameClock} seatId={oppSeatId} label="对手" />}
                 </>
               )}
             </div>
-            {chessView && !finished && (
+            {isTwoSeatGame && !finished && moveNumber > 0 && (
               <span className="text-xs text-gray-500">
-                第 {Math.floor(chessView.moves.length / 2) + 1} 回合 · {turnSeat === chessView.whiteSeat ? "白方" : "黑方"}行棋
+                第 {moveNumber} 回合 · {turnLabel}行棋
               </span>
             )}
           </div>
@@ -187,6 +206,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                   <SeatRow
                     key={seat.seatId}
                     seat={seat}
+                    gameId={room.gameId}
                     gameStarted={isPlaying}
                     canControl={canControl}
                     myUserId={guest?.userId ?? ""}
@@ -267,8 +287,8 @@ function allReady(room: { seats: Seat[] }): boolean {
   return room.seats.every((s) => s.type === "bot" || s.ready)
 }
 
-function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string } | null): string {
-  if (result.winners.length === 0) return "和棋"
+function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string; gameId: string } | null): string {
+  if (result.winners.length === 0) return room?.gameId === "guandan" ? "对局结束" : "和棋"
   if (room && result.winners.includes(room.mySeatId)) return "你赢了"
   const names = result.winners.map((id) => room?.seats.find((s) => s.seatId === id)?.nickname || id)
   return `${names.join("、")} 获胜`
@@ -276,6 +296,7 @@ function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string
 
 interface SeatRowProps {
   seat: Seat
+  gameId: string
   gameStarted: boolean
   canControl: boolean
   myUserId: string
@@ -283,9 +304,16 @@ interface SeatRowProps {
   onTakeover: (seatId: string) => void
 }
 
-function SeatRow({ seat, gameStarted, canControl, myUserId, onSetSeat, onTakeover }: SeatRowProps) {
+function seatLabel(gameId: string, index: number): string {
+  if (gameId === "chess") return index === 0 ? "白方" : "黑方"
+  if (gameId === "xiangqi") return index === 0 ? "红方" : "黑方"
+  if (gameId === "guandan") return index % 2 === 0 ? `红队 ${index + 1} 号` : `蓝队 ${index + 1} 号`
+  return `席位 ${index + 1}`
+}
+
+function SeatRow({ seat, gameId, gameStarted, canControl, myUserId, onSetSeat, onTakeover }: SeatRowProps) {
   const isMine = seat.type === "human" && seat.userId === myUserId
-  const colorLabel = seat.index === 0 ? "白方" : seat.index === 1 ? "黑方" : `席位 ${seat.index + 1}`
+  const colorLabel = seatLabel(gameId, seat.index)
   return (
     <li className={`rounded-md border p-3 ${isMine ? "border-blue-400 bg-blue-50" : "border-gray-200"}`}>
       <div className="flex items-center justify-between gap-2">
