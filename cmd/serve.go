@@ -19,6 +19,7 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/xiangqi"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -56,6 +57,14 @@ func newServeCmd() *cobra.Command {
 	return cmd
 }
 
+func newGameRegistry() *engine.Registry {
+	var registry engine.Registry
+	registry.Register(chess.New())
+	registry.Register(guandan.New())
+	registry.Register(xiangqi.New())
+	return &registry
+}
+
 func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error {
 	st, err := store.Open(ctx, opts.dbPath)
 	if err != nil {
@@ -63,9 +72,7 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	}
 	defer func() { _ = st.Close() }()
 
-	var registry engine.Registry
-	registry.Register(chess.New())
-	registry.Register(guandan.New())
+	registry := newGameRegistry()
 	var bots bot.Registry
 	bots.Register("guandan", guandan_ai.New())
 	if pool := registerUCI(logger, &bots, "chess", "stockfish", opts.stockfishPath, ""); pool != nil {
@@ -75,13 +82,13 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 		defer func() { _ = pool.Close() }()
 	}
 	scheduler := bot.NewScheduler(400*time.Millisecond, 5*time.Second)
-	rooms := room.NewManager(ctx, st, &registry, logger, scheduler, &bots)
+	rooms := room.NewManager(ctx, st, registry, logger, scheduler, &bots)
 	defer rooms.Close()
 	if err = rooms.RestoreActive(ctx); err != nil {
 		return err
 	}
 
-	mux := newHTTPMux(st, rooms, &registry, logger)
+	mux := newHTTPMux(st, rooms, registry, logger)
 	srv := &http.Server{
 		Addr:              opts.addr,
 		Handler:           mux,

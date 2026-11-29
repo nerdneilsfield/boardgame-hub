@@ -1,22 +1,30 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"go.uber.org/zap"
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
+	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
 )
@@ -35,12 +43,11 @@ func newTestServer(t *testing.T) (*httptest.Server, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	var registry engine.Registry
-	registry.Register(chess.New())
-	registry.Register(guandan.New())
-	manager := room.NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
+	registry := newGameRegistry()
+	var bots bot.Registry
+	manager := room.NewManager(t.Context(), db, registry, zap.NewNop(), bot.NewScheduler(0, 5*time.Second), &bots)
 	t.Cleanup(manager.Close)
-	server := httptest.NewServer(newHTTPMux(db, manager, &registry, zap.NewNop()))
+	server := httptest.NewServer(newHTTPMux(db, manager, registry, zap.NewNop()))
 	t.Cleanup(server.Close)
 	return server, db
 }
@@ -235,6 +242,133 @@ func TestReplayChessFinished(t *testing.T) {
 	var view map[string]any
 	if err := json.Unmarshal(last.View, &view); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestXiangqiHumanVersusBotReplay(t *testing.T) {
+	server, db := newTestServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	guest, err := db.CreateGuest(ctx, "red")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/rooms", strings.NewReader(`{"gameId":"xiangqi"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+guest.Token)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created protocol.RoomSummary
+	decodeErr := json.NewDecoder(resp.Body).Decode(&created)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || decodeErr != nil || created.GameID != "xiangqi" || created.SeatCount != 2 {
+		t.Fatalf("create room: HTTP %d, %v, %+v", resp.StatusCode, decodeErr, created)
+	}
+
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	send := func(frame protocol.WSEnvelope) {
+		t.Helper()
+		if writeErr := wsjson.Write(ctx, ws, frame); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	var views []json.RawMessage
+	readGame := func(version int64) protocol.GameState {
+		t.Helper()
+		for {
+			var frame protocol.WSEnvelope
+			if readErr := wsjson.Read(ctx, ws, &frame); readErr != nil {
+				t.Fatalf("read game version %d: %v", version, readErr)
+			}
+			switch frame.Type {
+			case "error":
+				t.Fatalf("read game version %d: %s (%s)", version, frame.Message, frame.Code)
+			case "game.state":
+				var game protocol.GameState
+				if decodeErr := json.Unmarshal(frame.Payload, &game); decodeErr != nil || game.Version != version {
+					t.Fatalf("game version %d, want %d (%v)", game.Version, version, decodeErr)
+				}
+				views = append(views, game.View)
+				return game
+			}
+		}
+	}
+	send(protocol.WSEnvelope{Type: "room.join", RoomID: created.ID, Token: guest.Token, Role: "player"})
+	send(protocol.WSEnvelope{Type: "room.seat_config", Payload: json.RawMessage(`{"seatId":"s1","type":"bot","botLevel":3}`)})
+	send(protocol.WSEnvelope{Type: "room.start"})
+	game := readGame(1)
+	var initial struct {
+		Board [][]string `json:"board"`
+		Turn  string     `json:"turn"`
+	}
+	if viewErr := json.Unmarshal(game.View, &initial); viewErr != nil || initial.Turn != "s0" ||
+		len(initial.Board) != 10 || len(initial.Board[0]) != 9 || len(initial.Board[9]) != 9 ||
+		initial.Board[0][4] != "K" || initial.Board[9][4] != "k" {
+		t.Fatalf("initial Xiangqi view: %v, %s", viewErr, game.View)
+	}
+	for i := range 2 {
+		var legal []string
+		if legalErr := json.Unmarshal(game.LegalActions, &legal); legalErr != nil || len(legal) == 0 {
+			t.Fatalf("red legal actions: %v, %s", legalErr, game.LegalActions)
+		}
+		move := "h2e2"
+		if i > 0 {
+			move = legal[0]
+		}
+		send(protocol.WSEnvelope{
+			Type: "game.action", ActionID: fmt.Sprintf("red-%d", i), ExpectedVersion: &game.Version,
+			Payload: fmt.Appendf(nil, `{"uci":%q}`, move),
+		})
+		readGame(game.Version + 1)
+		game = readGame(game.Version + 2)
+	}
+	active, err := db.LoadActiveMatches(ctx)
+	if err != nil || len(active) != 1 || len(active[0].Match.Seed) != 32 {
+		t.Fatalf("load active match with private seed: %v, got %d matches", err, len(active))
+	}
+	send(protocol.WSEnvelope{Type: "game.resign"})
+	final := readGame(6)
+	if !final.Result.Finished || final.Result.Reason != "resign" || !slices.Equal(final.Result.Winners, []engine.SeatID{"s1"}) {
+		t.Fatalf("live result: %+v", final.Result)
+	}
+
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/matches/"+created.ID+"/replay", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("replay: HTTP %d, %v, %s", resp.StatusCode, err, body)
+	}
+	if bytes.Contains(body, []byte(`"seed"`)) || bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(active[0].Match.Seed))) {
+		t.Fatal("replay exposes the private seed")
+	}
+	match, frames := decodeReplay(t, string(body))
+	if match.ID != created.ID || match.GameID != "xiangqi" || match.Status != "finished" || match.Version != 6 || len(frames) != len(views) {
+		t.Fatalf("replay summary: %+v, %d frames", match, len(frames))
+	}
+	wantSeats := []engine.SeatID{"", "s0", "s1", "s0", "s1", "s0"}
+	for i, frame := range frames {
+		isLast := i == len(frames)-1
+		if frame.Version != int64(i+1) || frame.SeatID != wantSeats[i] || frame.Result.Finished != isLast || !bytes.Equal(frame.View, views[i]) {
+			t.Fatalf("replay frame %d: %+v", i, frame)
+		}
+	}
+	if result := frames[len(frames)-1].Result; result.Reason != final.Result.Reason || !slices.Equal(result.Winners, final.Result.Winners) {
+		t.Fatalf("replay result: %+v, live result: %+v", result, final.Result)
 	}
 }
 
