@@ -32,6 +32,7 @@ go.work.sum
 /internal/web/dist/*
 !/internal/web/dist/placeholder.txt
 web/node_modules/
+web/dist/
 *.db
 *.db-wal
 *.db-shm
