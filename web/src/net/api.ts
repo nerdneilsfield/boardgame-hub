@@ -6,6 +6,7 @@ import type {
   MeResponse,
   ReplayResponse,
   RoomSummary,
+  VersionInfo,
 } from "./types"
 
 const GUEST_KEY = "boardgame-hub.guest"
@@ -115,8 +116,13 @@ export async function getReplay(id: string): Promise<ReplayResponse> {
   return request<ReplayResponse>("GET", `/api/matches/${encodeURIComponent(id)}/replay`, undefined, loadGuest()?.token)
 }
 
+/** 服务版本信息；无需鉴权。 */
+export async function getVersion(): Promise<VersionInfo> {
+  return request<VersionInfo>("GET", "/api/version")
+}
+
 function randomNickname(): string {
   return `游客${Math.random().toString(36).slice(2, 6)}`
 }
 
-export type { CreateRoomRequest, GameId, GuestIdentity, MatchSummary, MeResponse, ReplayResponse, RoomSummary }
+export type { CreateRoomRequest, GameId, GuestIdentity, MatchSummary, MeResponse, ReplayResponse, RoomSummary, VersionInfo }

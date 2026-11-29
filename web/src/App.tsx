@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import { VersionFooter } from "./components/VersionFooter"
 import type { Role } from "./net/types"
 import { Lobby } from "./pages/Lobby"
 import { Replay } from "./pages/Replay"
@@ -28,7 +29,15 @@ export function App() {
   const route = matchRoute(path)
   const role: Role = new URLSearchParams(window.location.search).get("role") === "spectator" ? "spectator" : "player"
 
-  if (route.page === "room") return <Room roomId={route.id} role={role} />
-  if (route.page === "replay") return <Replay matchId={route.id} />
-  return <Lobby />
+  let page: ReactNode
+  if (route.page === "room") page = <Room roomId={route.id} role={role} />
+  else if (route.page === "replay") page = <Replay matchId={route.id} />
+  else page = <Lobby />
+
+  return (
+    <>
+      {page}
+      <VersionFooter />
+    </>
+  )
 }

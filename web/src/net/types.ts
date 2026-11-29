@@ -160,3 +160,13 @@ export interface ReplayResponse {
   match: MatchSummary
   frames: ReplayFrame[]
 }
+
+// ---- 服务版本 ----
+
+/** GET /api/version；字段由 Go 侧 -ldflags 注入，dev 构建下为占位值。 */
+export interface VersionInfo {
+  version: string
+  commit: string
+  builtAt: string
+  goVersion: string
+}
