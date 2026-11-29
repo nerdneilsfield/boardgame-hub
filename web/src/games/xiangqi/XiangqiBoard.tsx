@@ -37,11 +37,30 @@ function sameSquare(a: Square | null, b: Square | null): boolean {
   return !!a && !!b && a.file === b.file && a.rank === b.rank
 }
 
-/** 棋子落在交叉点上：屏幕坐标由格点索引乘格距得到。 */
+/**
+ * 棋盘坐标 -> 屏幕坐标（唯一真源，棋子/高亮/命中区/Grid 全部走这里）。
+ * 红方视角：rank 9（黑方底线）在屏幕顶部，rank 0（红方底线）在底部，列 a..i 从左到右。
+ * 黑方视角：rank 0 在屏幕顶部，rank 9 在底部，列 i..a 从左到右。
+ */
+export function screenCell(file: number, rank: number, flipped: boolean): { col: number; row: number } {
+  return {
+    col: flipped ? COLS - 1 - file : file,
+    row: flipped ? rank : ROWS - 1 - rank,
+  }
+}
+
+/** 屏幕 (col, row) -> 棋盘 (file, rank)，与 screenCell 互逆。 */
+export function boardCell(col: number, row: number, flipped: boolean): { file: number; rank: number } {
+  return {
+    file: flipped ? COLS - 1 - col : col,
+    rank: flipped ? row : ROWS - 1 - row,
+  }
+}
+
+/** 交叉点中心像素坐标。 */
 function point(file: number, rank: number, flipped: boolean): { x: number; y: number } {
-  const x = (flipped ? COLS - 1 - file : file) * CELL + PAD
-  const y = (flipped ? ROWS - 1 - rank : ROWS - 1 - rank) * CELL + PAD
-  return { x, y }
+  const { col, row } = screenCell(file, rank, flipped)
+  return { x: col * CELL + PAD, y: row * CELL + PAD }
 }
 
 function Piece({ piece }: { piece: XiangqiPiece }) {
@@ -94,9 +113,11 @@ function Grid({ flipped }: { flipped: boolean }) {
     lines.push(<line key={`p1-${r0}`} x1={px(3)} y1={py(r0)} x2={px(5)} y2={py(r1)} stroke={stroke} strokeWidth={strokeWidth} />)
     lines.push(<line key={`p2-${r0}`} x1={px(5)} y1={py(r0)} x2={px(3)} y2={py(r1)} stroke={stroke} strokeWidth={strokeWidth} />)
   }
-  // 外框
+  // 外框（翻转后 px(0)/py(0) 不再是左上角，用极值定位）
+  const left = Math.min(px(0), px(COLS - 1))
+  const top = Math.min(py(0), py(ROWS - 1))
   lines.push(
-    <rect x={px(0) - 0.6} y={py(0) - 0.6} width={(COLS - 1) * CELL + 1.2} height={(ROWS - 1) * CELL + 1.2} fill="none" stroke={stroke} strokeWidth={0.5} />,
+    <rect x={left - 0.6} y={top - 0.6} width={(COLS - 1) * CELL + 1.2} height={(ROWS - 1) * CELL + 1.2} fill="none" stroke={stroke} strokeWidth={0.5} />,
   )
   // 楚河汉界（rank 4 与 5 之间，居中于第 4.5 行）
   const riverY = (py(4) + py(5)) / 2
@@ -175,11 +196,10 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
       <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="block h-auto w-full select-none" role="img" aria-label="中国象棋棋盘">
         <rect x={0} y={0} width={WIDTH} height={HEIGHT} rx={1.5} fill="#f0d9b5" />
         <Grid flipped={flipped} />
-        {/* 命中区域：每个交叉点一个透明方块，便于点击 */}
-        {Array.from({ length: ROWS }, (_, r) =>
-          Array.from({ length: COLS }, (_, c) => {
-            const file = flipped ? COLS - 1 - c : c
-            const rank = flipped ? ROWS - 1 - r : ROWS - 1 - r
+        {/* 命中区域：按屏幕 (col,row) 遍历，经 boardCell 反查棋盘格，与 point() 同一套翻转 */}
+        {Array.from({ length: ROWS }, (_, row) =>
+          Array.from({ length: COLS }, (_, col) => {
+            const { file, rank } = boardCell(col, row, flipped)
             const { x, y } = point(file, rank, flipped)
             const piece = pieceAt(board, file, rank)
             const sq = { file, rank }
