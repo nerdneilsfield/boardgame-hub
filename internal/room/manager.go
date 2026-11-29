@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -211,6 +212,22 @@ func (m *Manager) restore(data store.ActiveMatchData) error {
 	}
 	if err := json.Unmarshal(rec.ControlJSON, &r.control); err != nil {
 		return err
+	}
+	// The clock resumes from now, so time the server spent down is not charged
+	// to any seat. Restore recovers Paused from the persisted clock state; the
+	// room's control block is the source of truth and wins if they disagree.
+	if len(rec.ClockJSON) > 0 {
+		now := time.Now()
+		var err error
+		r.clock, err = clock.Restore(rec.ClockJSON, now)
+		if err != nil {
+			return fmt.Errorf("restore clock: %w", err)
+		}
+		if r.control.Paused {
+			r.clock.Pause(now)
+		} else {
+			r.clock.Resume(now)
+		}
 	}
 	state, err := rules.UnmarshalState(data.SnapshotJSON)
 	if err != nil {

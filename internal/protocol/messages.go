@@ -4,6 +4,7 @@ package protocol
 import (
 	"encoding/json"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 )
 
@@ -91,6 +92,7 @@ type RoomState struct {
 }
 
 // GameState pairs a per-seat game view with the committed match version.
+// Clock is always populated, even for untimed matches (enabled false).
 type GameState struct {
 	Version       int64             `json:"version"`
 	LastActionID  string            `json:"lastActionId"`
@@ -98,7 +100,7 @@ type GameState struct {
 	View          json.RawMessage   `json:"view"`
 	LegalActions  json.RawMessage   `json:"legalActions"`
 	Event         json.RawMessage   `json:"event"`
-	Clock         json.RawMessage   `json:"clock"`
+	Clock         clock.Snapshot    `json:"clock"`
 	Result        engine.GameResult `json:"result"`
 }
 

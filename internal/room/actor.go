@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"go.uber.org/zap"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -20,6 +21,10 @@ type roomControl struct {
 	TimeControl json.RawMessage `json:"timeControl"`
 	Paused      bool            `json:"paused"`
 }
+
+// clockTick is how often the actor checks for idle timeouts. It only bounds
+// detection latency; deductions always use the actual monotonic now.
+const clockTick = 200 * time.Millisecond
 
 // Once started, only the actor accesses mutable room fields.
 type room struct {
@@ -40,6 +45,7 @@ type room struct {
 	lastActionID  string
 	event         json.RawMessage
 	result        *engine.GameResult
+	clock         *clock.MatchClock
 	idleSince     time.Time
 	presenceDirty bool
 	commands      chan roomCommand
@@ -75,10 +81,14 @@ func (r *room) run(ctx context.Context) {
 	defer r.eachClient(func(c *ClientConn) {
 		c.close(websocket.StatusGoingAway, "room stopped")
 	})
+	ticker := time.NewTicker(clockTick)
+	defer ticker.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-ticker.C:
+			r.settle(ctx, now, nil)
 		case cmd := <-r.commands:
 			switch cmd.kind {
 			case "summary":
@@ -248,6 +258,12 @@ func (r *room) sendGame(c *ClientConn) {
 	if !result.Finished {
 		active = append(active, r.state.ActivePlayers()...)
 	}
+	var snap clock.Snapshot
+	if r.clock != nil {
+		snap = r.clock.Snapshot(time.Now())
+	} else {
+		snap = clock.Snapshot{ActivePlayers: active, RemainingMs: map[engine.SeatID]int64{}, ServerNowMs: time.Now().UnixMilli()}
+	}
 	view, err := r.rules.Project(r.state, c.seatID)
 	if err != nil {
 		r.internalError(c, "", err)
@@ -270,7 +286,7 @@ func (r *room) sendGame(c *ClientConn) {
 	}
 	r.send(c, protocol.StateFrame{Type: "game.state", RoomID: r.id, Payload: protocol.GameState{
 		Version: r.version, LastActionID: r.lastActionID, ActivePlayers: active, View: view,
-		LegalActions: legal, Event: event, Result: result,
+		LegalActions: legal, Event: event, Clock: snap, Result: result,
 	}})
 }
 
@@ -287,6 +303,16 @@ func (r *room) ack(c *ClientConn, id string, version int64) {
 func (r *room) internalError(c *ClientConn, id string, err error) {
 	r.logger.Error("room operation failed", zap.String("roomId", r.id), zap.Error(err))
 	r.reject(c, id, "internal_error", "room operation failed")
+}
+
+// fail reports a persistence error: to the requesting client when there is
+// one, otherwise (ticker-detected timeout) only to the log.
+func (r *room) fail(c *ClientConn, id string, err error) {
+	if c == nil {
+		r.logger.Error("room operation failed", zap.String("roomId", r.id), zap.Error(err))
+		return
+	}
+	r.internalError(c, id, err)
 }
 
 func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvelope) {
@@ -313,6 +339,10 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 		r.configureSeat(c, frame.Payload)
 	case "room.start":
 		r.start(ctx, c)
+	case "room.pause":
+		r.setPaused(ctx, c, true)
+	case "room.resume":
+		r.setPaused(ctx, c, false)
 	case "game.action":
 		r.move(ctx, c, frame)
 	case "game.resign":
@@ -382,6 +412,15 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 		r.internalError(c, "", err)
 		return
 	}
+	clk := clock.New(parseTimeControl(r.control.TimeControl), seats, next.ActivePlayers())
+	// New starts with a zero lastTick; Resume(now) anchors the clock to the
+	// start instant so the first Snapshot/Tick does not charge pre-match time.
+	clk.Resume(time.Now())
+	clockJSON, err := clk.MarshalJSON()
+	if err != nil {
+		r.internalError(c, "", err)
+		return
+	}
 	players, control, err := r.persistence()
 	if err != nil {
 		r.internalError(c, "", err)
@@ -391,14 +430,31 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 	defer cancel()
 	if err = r.db.CreateMatch(ctx, store.MatchRecord{
 		ID: r.id, GameID: r.rules.ID(), ConfigJSON: r.config, Seed: seed, PlayersJSON: players,
-		ControlJSON: control, Version: 1, Status: playing, CreatedAt: r.createdAt,
+		ControlJSON: control, ClockJSON: clockJSON, Version: 1, Status: playing, CreatedAt: r.createdAt,
 	}, snapshot); err != nil {
 		r.internalError(c, "", err)
 		return
 	}
-	r.state, r.version, r.status = next, 1, playing
+	r.state, r.version, r.status, r.clock = next, 1, playing, clk
 	r.broadcastRoom()
 	r.eachClient(r.sendGame)
+}
+
+// parseTimeControl converts the room's timeControl JSON into a clock.Config.
+// null, malformed input, or initialMs <= 0 all mean untimed.
+func parseTimeControl(raw json.RawMessage) clock.Config {
+	var cfg clock.Config
+	if len(raw) == 0 || json.Unmarshal(raw, &cfg) != nil {
+		return clock.Config{}
+	}
+	cfg.Enabled = cfg.InitialMs > 0
+	if !cfg.Enabled {
+		cfg = clock.Config{}
+	}
+	if cfg.IncrementMs < 0 {
+		cfg.IncrementMs = 0
+	}
+	return cfg
 }
 
 func actionKey(seatID engine.SeatID, actionID string) string {
@@ -426,10 +482,25 @@ func (r *room) move(ctx context.Context, c *ClientConn, frame protocol.WSEnvelop
 		r.reject(c, id, "not_playing", "game is not accepting moves")
 		return
 	}
+	// A move that arrives after the seat's time ran out is judged on the
+	// same monotonic now as the 200ms ticker, so the tick latency is irrelevant.
+	now := time.Now()
+	if r.settle(ctx, now, c) {
+		return
+	}
 	next, event, err := r.rules.Apply(r.state, c.seatID, frame.Payload)
 	if err != nil {
+		// Illegal actions never gain increment; the elapsed time was still
+		// charged by settle above.
 		r.reject(c, id, "illegal_action", "illegal game action")
 		return
+	}
+	if r.clock != nil {
+		seat, timedOut := r.clock.OnMove(now, c.seatID, next.ActivePlayers())
+		if timedOut {
+			r.finishTimeout(ctx, c, seat)
+			return
+		}
 	}
 	record := store.EventRecord{SeatID: string(c.seatID), ActionID: id, ActionJSON: frame.Payload, EventJSON: event}
 	r.commit(ctx, c, next, r.rules.CheckResult(next), record)
@@ -438,6 +509,9 @@ func (r *room) move(ctx context.Context, c *ClientConn, frame protocol.WSEnvelop
 func (r *room) resign(ctx context.Context, c *ClientConn) {
 	if r.status != playing {
 		r.reject(c, "", "not_playing", "game has not started or already ended")
+		return
+	}
+	if r.settle(ctx, time.Now(), c) {
 		return
 	}
 	result := &engine.GameResult{Finished: true, Reason: "resign"}
@@ -469,13 +543,20 @@ func (r *room) persistence() (players, control json.RawMessage, err error) {
 func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState, result *engine.GameResult, event store.EventRecord) {
 	players, control, err := r.persistence()
 	if err != nil {
-		r.internalError(c, event.ActionID, err)
+		r.fail(c, event.ActionID, err)
 		return
+	}
+	var clockJSON json.RawMessage
+	if r.clock != nil {
+		if clockJSON, err = r.clock.MarshalJSON(); err != nil {
+			r.fail(c, event.ActionID, err)
+			return
+		}
 	}
 	event.Version = r.version + 1
 	tr := store.TransitionRecord{
 		MatchID: r.id, Version: event.Version, Status: playing, PlayersJSON: players,
-		ControlJSON: control, Event: &event,
+		ControlJSON: control, ClockJSON: clockJSON, Event: &event,
 	}
 	if result != nil && result.Finished {
 		tr.Status = finished
@@ -483,31 +564,136 @@ func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState,
 		tr.FinishedAt = &now
 		tr.ResultJSON, err = json.Marshal(result)
 		if err != nil {
-			r.internalError(c, event.ActionID, err)
+			r.fail(c, event.ActionID, err)
 			return
 		}
 	}
 	if (event.Version-1)%10 == 0 || tr.Status == finished {
 		tr.SnapshotJSON, err = r.rules.MarshalState(next)
 		if err != nil {
-			r.internalError(c, event.ActionID, err)
+			r.fail(c, event.ActionID, err)
 			return
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err = r.db.CommitTransition(ctx, tr); err != nil {
-		r.internalError(c, event.ActionID, err)
+		r.fail(c, event.ActionID, err)
 		return
 	}
 	r.state, r.version, r.status, r.result = next, event.Version, tr.Status, result
 	r.lastActionID, r.event = event.ActionID, event.EventJSON
-	r.seenAction[actionKey(c.seatID, event.ActionID)] = event.Version
-	if event.ActionID != "server:resign" {
+	// Server events (timeout, resign) record under the acting seat so a client
+	// cannot re-submit the same action id. Human actions record under the
+	// submitting connection's seat.
+	keySeat := engine.SeatID(event.SeatID)
+	if c != nil {
+		keySeat = c.seatID
+	}
+	r.seenAction[actionKey(keySeat, event.ActionID)] = event.Version
+	if c != nil && event.ActionID != "server:resign" && event.ActionID != "server:timeout" {
 		r.ack(c, event.ActionID, event.Version)
 	}
 	if r.status == finished {
 		r.broadcastRoom()
 	}
+	r.eachClient(r.sendGame)
+}
+
+// settle charges the clock up to now and ends the match if an active seat ran
+// out of time. It reports whether the match was finished, in which case the
+// caller must stop handling the current command. c may be nil for ticker
+// calls; it only decides who receives an error frame on persistence failure.
+func (r *room) settle(ctx context.Context, now time.Time, c *ClientConn) bool {
+	if r.status != playing || r.clock == nil || r.control.Paused {
+		return false
+	}
+	seat, timedOut := r.clock.Tick(now)
+	if !timedOut {
+		return false
+	}
+	r.finishTimeout(ctx, c, seat)
+	return true
+}
+
+// finishTimeout ends the match with reason "timeout": every occupied seat other
+// than the one that ran out of time wins. The result and the drained clock are
+// committed atomically.
+func (r *room) finishTimeout(ctx context.Context, c *ClientConn, seat engine.SeatID) {
+	result := &engine.GameResult{Finished: true, Reason: "timeout", Winners: []engine.SeatID{}}
+	for _, s := range r.seats {
+		if s.SeatID != seat && (s.UserID != "" || s.Type == bot) {
+			result.Winners = append(result.Winners, s.SeatID)
+		}
+	}
+	event, err := json.Marshal(map[string]string{"type": "timeout", "seatId": string(seat)})
+	if err != nil {
+		r.internalError(c, "", err)
+		return
+	}
+	record := store.EventRecord{
+		SeatID: string(seat), ActionID: "server:timeout", ActionJSON: event, EventJSON: event,
+	}
+	r.commit(ctx, c, r.state, result, record)
+}
+
+// setPaused handles room.pause and room.resume. Only the host may toggle the
+// clock, and only while the match is playing.
+func (r *room) setPaused(ctx context.Context, c *ClientConn, paused bool) {
+	if r.status != playing {
+		r.reject(c, "", "not_playing", "game has not started or already ended")
+		return
+	}
+	if c.user.ID != r.control.HostID {
+		r.reject(c, "", "forbidden", "only the host can pause or resume the game")
+		return
+	}
+	if r.control.Paused == paused {
+		r.broadcastRoom()
+		if r.current(c) {
+			r.sendGame(c)
+		}
+		return
+	}
+	now := time.Now()
+	if paused {
+		if r.settle(ctx, now, c) {
+			return
+		}
+		if r.clock != nil {
+			r.clock.Pause(now)
+		}
+	} else {
+		if r.clock != nil {
+			r.clock.Resume(now)
+		}
+	}
+	r.control.Paused = paused
+	players, control, err := r.persistence()
+	if err != nil {
+		r.internalError(c, "", err)
+		return
+	}
+	var clockJSON json.RawMessage
+	if r.clock != nil {
+		if clockJSON, err = r.clock.MarshalJSON(); err != nil {
+			r.internalError(c, "", err)
+			return
+		}
+	}
+	if clockJSON == nil {
+		clockJSON = json.RawMessage("{}")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tr := store.TransitionRecord{
+		MatchID: r.id, Version: r.version, Status: playing, PlayersJSON: players,
+		ControlJSON: control, ClockJSON: clockJSON,
+	}
+	if err = r.db.CommitTransition(ctx, tr); err != nil {
+		r.internalError(c, "", err)
+		return
+	}
+	r.broadcastRoom()
 	r.eachClient(r.sendGame)
 }
