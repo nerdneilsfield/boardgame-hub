@@ -123,17 +123,27 @@ export type ServerFrame =
 
 export type MatchStatus = "playing" | "finished" | "aborted"
 
+export interface MatchPlayer {
+  seatId: string
+  index: number
+  type: SeatType
+  userId: string
+  nickname: string
+  botLevel: number
+  online: boolean
+  ready: boolean
+}
+
 export interface MatchSummary {
   id: string
   gameId: GameId
   status: MatchStatus
-  /** 终局原因；进行中为空字符串。 */
-  reason: string
   /** 最后一步的 version，即步数。 */
   version: number
   createdAt: number
   finishedAt?: number
-  seats?: { seatId: string; userId: string; nickname: string }[]
+  /** 真实后端字段名为 players（不是 seats）。 */
+  players?: MatchPlayer[]
   result?: GameResult | null
 }
 

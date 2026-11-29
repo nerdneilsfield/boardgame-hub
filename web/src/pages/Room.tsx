@@ -8,7 +8,8 @@ import { getRoom } from "../net/api"
 import type { GameResult, Role, RoomSummary, Seat } from "../net/types"
 import { useRoom } from "../store/room"
 import { useSession } from "../store/session"
-import { GAME_LABELS, navigate } from "./Lobby"
+import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
+import { PHASE_LABELS, rankLabel, type GuandanView } from "../games/guandan/model"
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
   waiting: "等待中",
@@ -68,15 +69,29 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const isPlaying = room?.status === "playing"
   const finished = game?.result?.finished === true
   const canControl = isHost && !!room && room.status !== "finished" && room.status !== "aborted"
-  const chessView = game?.view as ChessView | undefined
-  const xiangqiView = game?.view as XiangqiView | undefined
   const iAmActive = !!game && !!room && game.activePlayers.includes(room.mySeatId)
   const mySeatId = room?.mySeatId ?? ""
-  // 双人棋类（国象/中象）的对手席位。
-  const twoSeatView = chessView ? { me: chessView.whiteSeat, other: chessView.blackSeat } : xiangqiView ? { me: xiangqiView.redSeat, other: xiangqiView.blackSeat } : null
-  const oppSeatId = twoSeatView ? (mySeatId === twoSeatView.me ? twoSeatView.other : twoSeatView.me) : null
+  const myUserId = guest?.userId ?? ""
+
+  // 按 gameId 严格分流提取 view，不做跨游戏的类型叠加断言。
+  const twoSeat = (() => {
+    const gameId = room?.gameId
+    if (!game?.view || !gameId) return null
+    if (gameId === "chess") {
+      const v = game.view as ChessView
+      return { sideLabel: (seat: string) => (seat === v.whiteSeat ? "白方" : "黑方"), turnSeat: v.turn, moves: v.moves?.length ?? 0, seats: [v.whiteSeat, v.blackSeat] }
+    }
+    if (gameId === "xiangqi") {
+      const v = game.view as XiangqiView
+      return { sideLabel: (seat: string) => (seat === v.redSeat ? "红方" : "黑方"), turnSeat: v.turn, moves: v.moves?.length ?? 0, seats: [v.redSeat, v.blackSeat] }
+    }
+    return null
+  })()
+  const guandanInfo = room?.gameId === "guandan" && game?.view ? (game.view as GuandanView) : null
 
   const canMove = !!room && !!game && room.myRole === "player" && iAmActive && !room.paused && !finished
+  // 接管仅限观战且未占座者：已占座玩家（含房主）点接管会被后端 403。
+  const canTakeover = !!room && room.myRole === "spectator" && !room.seats.some((s) => s.userId === myUserId)
 
   const copyLink = async () => {
     const url = `${window.location.origin}/rooms/${roomId}`
@@ -104,17 +119,10 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   }, [room, game, mySeatId, canMove, submitAction])
 
   const gameClock = game?.clock ?? null
-  // 棋类行棋方席位 ID；掼蛋没有单一行棋方概念。
-  const turnSeat = chessView?.turn ?? xiangqiView?.turn ?? null
-  const isTwoSeatGame = !!chessView || !!xiangqiView
-  const turnLabel = (() => {
-    if (!turnSeat) return ""
-    if (chessView) return turnSeat === chessView.whiteSeat ? "白方" : "黑方"
-    if (xiangqiView) return turnSeat === xiangqiView.redSeat ? "红方" : "黑方"
-    return ""
-  })()
-  // 棋类步数：国象 moves 为半步数，中象 moves 为完整着数。
-  const moveNumber = chessView ? Math.floor(chessView.moves.length / 2) + 1 : xiangqiView ? xiangqiView.moves.length + 1 : 0
+  const turnLabel = twoSeat ? twoSeat.sideLabel(twoSeat.turnSeat) : ""
+  // 双人棋类 moves 均为半步数（红/白先行），换算为回合号。
+  const moveNumber = twoSeat ? Math.floor(twoSeat.moves / 2) + 1 : 0
+  const guandanStatus = guandanInfo ? `第 ${guandanInfo.round} 副 · 打 ${rankLabel(guandanInfo.levelRank)} · ${PHASE_LABELS[guandanInfo.phase] ?? guandanInfo.phase}` : ""
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6">
@@ -168,7 +176,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-lg font-semibold">{resultTitle(game.result, room)}</div>
-                  <div className="text-sm text-gray-300">{game.result.reason}</div>
+                  <div className="text-sm text-gray-300">{gameOverReason(game.result.reason, room.gameId)}</div>
                 </div>
                 <Button size="sm" variant="secondary" onClick={() => navigate(`/replay/${room.id}`)}>
                   查看回放
@@ -182,17 +190,29 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
           {board}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
             <div className="flex items-center gap-3">
-              {isTwoSeatGame && room && (
+              {twoSeat && (
                 <>
-                  <Clock clock={gameClock} seatId={mySeatId} label="我" />
-                  {oppSeatId && <Clock clock={gameClock} seatId={oppSeatId} label="对手" />}
+                  {mySeatId && twoSeat.seats.includes(mySeatId) ? (
+                    <>
+                      <Clock clock={gameClock} seatId={mySeatId} label="我" />
+                      <Clock clock={gameClock} seatId={twoSeat.seats.find((s) => s !== mySeatId)!} label="对手" />
+                    </>
+                  ) : (
+                    <>
+                      <Clock clock={gameClock} seatId={twoSeat.seats[0]!} label={`${twoSeat.sideLabel(twoSeat.seats[0]!)}（先手）`} />
+                      <Clock clock={gameClock} seatId={twoSeat.seats[1]!} label={`${twoSeat.sideLabel(twoSeat.seats[1]!)}（后手）`} />
+                    </>
+                  )}
                 </>
               )}
             </div>
-            {isTwoSeatGame && !finished && moveNumber > 0 && (
+            {!finished && twoSeat && moveNumber > 0 && (
               <span className="text-xs text-gray-500">
                 第 {moveNumber} 回合 · {turnLabel}行棋
               </span>
+            )}
+            {!finished && guandanStatus && (
+              <span className="text-xs text-gray-500">{guandanStatus}</span>
             )}
           </div>
         </div>
@@ -209,7 +229,8 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                     gameId={room.gameId}
                     gameStarted={isPlaying}
                     canControl={canControl}
-                    myUserId={guest?.userId ?? ""}
+                    canTakeover={canTakeover}
+                    myUserId={myUserId}
                     onSetSeat={setSeat}
                     onTakeover={takeover}
                   />
@@ -310,6 +331,8 @@ interface SeatRowProps {
   gameId: string
   gameStarted: boolean
   canControl: boolean
+  /** 观战且未占座者可接管 Bot 席（已占座者后端会拒绝）。 */
+  canTakeover: boolean
   myUserId: string
   onSetSeat: (seatId: string, type: "human" | "bot", botLevel: number) => void
   onTakeover: (seatId: string) => void
@@ -322,7 +345,7 @@ function seatLabel(gameId: string, index: number): string {
   return `席位 ${index + 1}`
 }
 
-function SeatRow({ seat, gameId, gameStarted, canControl, myUserId, onSetSeat, onTakeover }: SeatRowProps) {
+function SeatRow({ seat, gameId, gameStarted, canControl, canTakeover, myUserId, onSetSeat, onTakeover }: SeatRowProps) {
   const isMine = seat.type === "human" && seat.userId === myUserId
   const colorLabel = seatLabel(gameId, seat.index)
   return (
@@ -367,14 +390,7 @@ function SeatRow({ seat, gameId, gameStarted, canControl, myUserId, onSetSeat, o
           )}
         </div>
       )}
-      {canControl && gameStarted && seat.type === "bot" && (
-        <div className="mt-2">
-          <Button size="sm" variant="secondary" onClick={() => onTakeover(seat.seatId)}>
-            接管
-          </Button>
-        </div>
-      )}
-      {gameStarted && seat.type === "human" && !isMine && seat.userId === "" && (
+      {canTakeover && gameStarted && seat.type === "bot" && (
         <div className="mt-2">
           <Button size="sm" variant="secondary" onClick={() => onTakeover(seat.seatId)}>
             接管

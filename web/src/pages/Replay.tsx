@@ -4,7 +4,7 @@ import { GameStage } from "../components/GameStage"
 import { patternLabel, type GuandanView } from "../games/guandan/model"
 import { ApiError, getReplay } from "../net/api"
 import type { GameResult, ReplayFrame, ReplayResponse } from "../net/types"
-import { GAME_LABELS, navigate } from "./Lobby"
+import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
 
 const STEP_MS = 800
 
@@ -18,9 +18,10 @@ type Load =
   | { kind: "error"; message: string }
   | { kind: "ready"; data: ReplayResponse }
 
-/** 把当前帧的 action / event 转成一句话描述；后端事件结构未知时退化为 JSON 片段。 */
-export function describeFrame(frame: ReplayFrame): string {
-  const who = frame.seatId ? `${frame.seatId} ` : ""
+/** 把当前帧的 action / event 转成一句话描述；席位 ID 尽量替换为昵称。 */
+export function describeFrame(frame: ReplayFrame, seatNames: Record<string, string> = {}): string {
+  const who = frame.seatId ? `${seatNames[frame.seatId] ?? frame.seatId} ` : ""
+  const nameOf = (seat: string | undefined) => (seat ? seatNames[seat] ?? seat : "")
   const ev = frame.event
   if (ev && typeof ev === "object") {
     const e = ev as { type?: string; cards?: unknown[]; fromSeat?: string; toSeat?: string; uci?: string; pattern?: { type?: string; bombTier?: number; length?: number; mainRank?: number } }
@@ -30,11 +31,15 @@ export function describeFrame(frame: ReplayFrame): string {
       case "pass":
         return `${who}不出`
       case "tribute":
-        return `${e.fromSeat ?? ""} 向 ${e.toSeat ?? ""} 进贡`
+        return `${nameOf(e.fromSeat)} 向 ${nameOf(e.toSeat)} 进贡`
       case "return_tribute":
-        return `${e.fromSeat ?? ""} 向 ${e.toSeat ?? ""} 还贡`
+        return `${nameOf(e.fromSeat)} 向 ${nameOf(e.toSeat)} 还贡`
       case "move":
         return `${who}走子 ${e.uci ?? ""}`
+      case "resign":
+        return `${who}投降`
+      case "timeout":
+        return `${who}超时`
     }
     if (e.uci) return `${who}走子 ${e.uci}`
   }
@@ -50,6 +55,10 @@ export function describeFrame(frame: ReplayFrame): string {
         return `${who}进贡`
       case "return_tribute":
         return `${who}还贡`
+      case "resign":
+        return `${who}投降`
+      case "timeout":
+        return `${who}超时`
     }
     if (a.uci) return `${who}走子 ${a.uci}`
   }
@@ -57,10 +66,11 @@ export function describeFrame(frame: ReplayFrame): string {
   return `${who}第 ${frame.version} 手`
 }
 
-function describeResult(result: GameResult | undefined): string {
+function describeResult(result: GameResult | undefined, gameId?: string, seatNames: Record<string, string> = {}): string {
   if (!result?.finished) return ""
   if (result.winners.length === 0) return "和棋"
-  return `${result.winners.join("、")} 获胜 · ${result.reason}`
+  const names = result.winners.map((id) => seatNames[id] ?? id).join("、")
+  return `${names} 获胜 · ${gameOverReason(result.reason, gameId)}`
 }
 
 export function Replay({ matchId }: ReplayProps) {
@@ -137,7 +147,7 @@ export function Replay({ matchId }: ReplayProps) {
   }
 
   const { match } = load.data
-  const seatNames = Object.fromEntries((match.seats ?? []).map((s) => [s.seatId, s.nickname]))
+  const seatNames = Object.fromEntries((match.players ?? []).map((p) => [p.seatId, p.nickname || (p.type === "bot" ? "Bot" : p.seatId)]))
   const canPrev = index > 0
   const canNext = index < total - 1
   const showGuandanHands =
@@ -160,7 +170,7 @@ export function Replay({ matchId }: ReplayProps) {
 
       {finalResult && (
         <div className="mb-4 rounded-lg bg-gray-900 px-4 py-3 text-white">
-          <div className="text-lg font-semibold">{describeResult(finalResult)}</div>
+          <div className="text-lg font-semibold">{describeResult(finalResult, match.gameId, seatNames)}</div>
         </div>
       )}
 
@@ -221,7 +231,7 @@ export function Replay({ matchId }: ReplayProps) {
             {current ? (
               <>
                 <div className="font-mono text-xs text-gray-500">version {current.version}</div>
-                <div className="mt-1">{describeFrame(current)}</div>
+                <div className="mt-1">{describeFrame(current, seatNames)}</div>
               </>
             ) : (
               <p className="text-gray-500">—</p>

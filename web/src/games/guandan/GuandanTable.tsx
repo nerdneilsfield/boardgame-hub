@@ -4,6 +4,7 @@ import {
   isRedSuit,
   isWild,
   patternLabel,
+  PHASE_LABELS,
   rankLabel,
   sortByRank,
   sortByStrength,
@@ -20,18 +21,12 @@ interface GuandanTableProps {
   view: GuandanView
   /** 后端 legalActions 原值；掼蛋下为 GuandanHints 对象，非对象时视为无提示。 */
   legalActions: unknown
+  /** 我的席位；观战 / 回放传空串，此时固定 s0 在下。 */
   mySeatId: string
-  /** 观战 / 回放时为 false：固定 s0 在下。 */
+  /** 仅控制按钮是否可点（非本人回合、暂停时为 false），不影响座位朝向。 */
   canMove: boolean
   seatsMeta?: { seatId: string; nickname: string; online: boolean }[]
   onAction: (action: GuandanAction) => void
-}
-
-const PHASE_LABELS: Record<GuandanView["phase"], string> = {
-  playing: "出牌阶段",
-  tribute: "进贡",
-  return_tribute: "还贡",
-  finished: "已结束",
 }
 
 function CardFace({ card, levelRank, selected, onClick, dimmed, small }: { card: GuandanCard; levelRank: number; selected: boolean; onClick?: () => void; dimmed?: boolean; small?: boolean }) {
@@ -126,8 +121,10 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
   const seats = view.seats ?? []
   const levelRank = view.levelRank
 
-  // 我在牌桌上的位置：canMove=false 时固定 s0 在下（观战/回放）。
-  const bottomIndex = canMove ? seats.indexOf(mySeatId) : 0
+  // 座位朝向只由"我是否在座"决定：玩家（即使非本人回合 / 暂停）自己永远在下；观战 / 回放固定 s0 在下。
+  const myIndex = seats.indexOf(mySeatId)
+  const isPlayer = myIndex >= 0
+  const bottomIndex = isPlayer ? myIndex : 0
   const bottomSeat = seats[bottomIndex] ?? mySeatId
   const topSeat = seats[(bottomIndex + 2) % 4] ?? ""
   const rightSeat = seats[(bottomIndex + 1) % 4] ?? ""
@@ -217,7 +214,7 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
             online={onlineOf(topSeat)}
             active={view.activePlayers.includes(topSeat)}
             team={teamOf(topSeat)}
-            isMe={topSeat === mySeatId && canMove}
+            isMe={topSeat === mySeatId && isPlayer}
           />
         </div>
 
@@ -231,7 +228,7 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
             online={onlineOf(leftSeat)}
             active={view.activePlayers.includes(leftSeat)}
             team={teamOf(leftSeat)}
-            isMe={leftSeat === mySeatId && canMove}
+            isMe={leftSeat === mySeatId && isPlayer}
           />
 
           {/* 中央：上一手 / 按钮 */}
@@ -281,13 +278,13 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
             online={onlineOf(rightSeat)}
             active={view.activePlayers.includes(rightSeat)}
             team={teamOf(rightSeat)}
-            isMe={rightSeat === mySeatId && canMove}
+            isMe={rightSeat === mySeatId && isPlayer}
           />
         </div>
 
         <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
           <SeatPanel
-            title={canMove ? "我" : "s0（视角）"}
+            title={isPlayer ? "我" : "s0（视角）"}
             seatId={bottomSeat}
             nickname={nameOf(bottomSeat)}
             count={view.handCounts[bottomSeat] ?? (view.hand?.length ?? 0)}
@@ -295,7 +292,7 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
             online={onlineOf(bottomSeat)}
             active={view.activePlayers.includes(bottomSeat)}
             team={teamOf(bottomSeat)}
-            isMe={bottomSeat === mySeatId && canMove}
+            isMe={bottomSeat === mySeatId && isPlayer}
           />
           <div className="flex items-center gap-1 text-xs text-teal-50/90">
             <button
@@ -320,12 +317,12 @@ export function GuandanTable({ view, legalActions, mySeatId, canMove, seatsMeta 
       <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
         <div className="mb-2 flex items-center justify-between text-xs text-gray-500">
           <span>
-            我的手牌 <b className="font-mono text-gray-700">{sorted.length}</b> 张{selected.length > 0 && <span> · 已选 {selected.length}</span>}
+            {isPlayer ? "我的手牌" : "s0 手牌"} <b className="font-mono text-gray-700">{sorted.length}</b> 张{selected.length > 0 && <span> · 已选 {selected.length}</span>}
           </span>
           <span>点击选牌，再点取消；红桃级牌为“配”</span>
         </div>
         {sorted.length === 0 ? (
-          <p className="text-sm text-gray-500">{canMove ? "无手牌" : "观战视角不展示手牌"}</p>
+          <p className="text-sm text-gray-500">{isPlayer ? "无手牌" : "观战视角不展示手牌"}</p>
         ) : (
           <div className="flex flex-wrap gap-1.5 pt-4">
             {sorted.map((c) => (

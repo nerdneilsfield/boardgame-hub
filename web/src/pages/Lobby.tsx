@@ -17,14 +17,25 @@ const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
   aborted: "已中止",
 }
 
-const MATCH_REASON_LABELS: Record<string, string> = {
+/** 终局原因中文；stalemate 在象棋为"困毙"，国象为"逼和"，由 gameOverReason 处理。 */
+const REASON_LABELS: Record<string, string> = {
   checkmate: "将死",
-  stalemate: "逼和",
   resign: "投降",
   timeout: "超时",
+  stalemate: "逼和",
+  threefold_repetition: "三次重复和棋",
+  fivefold_repetition: "五次重复和棋",
+  sixty_move_rule: "六十回合和棋",
+  seventy_five_move_rule: "七十五回合和棋",
+  insufficient_material: "子力不足和棋",
   guandan_win: "掼蛋完赛",
-  xiangqi_win: "象棋胜",
   aborted: "中止",
+}
+
+export function gameOverReason(reason: string | undefined, gameId?: string): string {
+  if (!reason) return ""
+  if (reason === "stalemate" && gameId === "xiangqi") return "困毙"
+  return REASON_LABELS[reason] ?? reason
 }
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
@@ -269,7 +280,7 @@ export function Lobby() {
                 </div>
                 <Button
                   size="sm"
-                  disabled={room.status !== "waiting" || room.humanCount >= room.seatCount}
+                  disabled={room.status !== "waiting" || room.humanCount + room.botCount >= room.seatCount}
                   onClick={() => navigate(`/rooms/${room.id}?role=player`)}
                 >
                   加入对局
@@ -313,7 +324,7 @@ export function Lobby() {
                     </div>
                     <div className="mt-0.5 text-xs text-gray-500">
                       第 {m.version} 手
-                      {m.reason && <span> · {MATCH_REASON_LABELS[m.reason] ?? m.reason}</span>}
+                      {gameOverReason(m.result?.reason, m.gameId) && <span> · {gameOverReason(m.result?.reason, m.gameId)}</span>}
                       {m.createdAt && <span> · {formatTime(m.createdAt)}</span>}
                     </div>
                   </div>

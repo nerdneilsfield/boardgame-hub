@@ -87,6 +87,7 @@ export const PATTERN_LABELS: Record<string, string> = {
   bomb: "炸弹",
   straight_flush: "同花顺",
   four_kings: "天王炸",
+  joker_bomb: "天王炸",
 }
 
 /** 按级牌大小序；同强度按花色、点数稳定排序，便于肉眼定位。 */
@@ -108,6 +109,13 @@ export function sortByRank(cards: GuandanCard[]): GuandanCard[] {
     if (a.suit !== b.suit) return a.suit.localeCompare(b.suit)
     return a.id - b.id
   })
+}
+
+export const PHASE_LABELS: Record<GuandanPhase, string> = {
+  playing: "出牌阶段",
+  tribute: "进贡",
+  return_tribute: "还贡",
+  finished: "已结束",
 }
 
 export function patternLabel(pattern: Partial<GuandanPattern> | null | undefined): string {
