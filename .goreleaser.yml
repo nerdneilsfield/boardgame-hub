@@ -4,16 +4,16 @@ env:
 
 builds:
   -
-    id: go-template
-    binary: go-template
+    id: boardgame-hub
+    binary: boardgame-hub
     flags:
       - -trimpath
     mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
       - -s -w
-      - -X github.com/nerdneilsfield/go-template/internal/buildinfo.Version={{.Version}}
-      - -X github.com/nerdneilsfield/go-template/internal/buildinfo.Commit={{.FullCommit}}
-      - -X github.com/nerdneilsfield/go-template/internal/buildinfo.Date={{.Date}}
+      - -X github.com/nerdneilsfield/boardgame-hub/internal/buildinfo.Version={{.Version}}
+      - -X github.com/nerdneilsfield/boardgame-hub/internal/buildinfo.Commit={{.FullCommit}}
+      - -X github.com/nerdneilsfield/boardgame-hub/internal/buildinfo.Date={{.Date}}
     goos:
       - linux
       - darwin
@@ -25,7 +25,7 @@ builds:
 archives:
   -
     ids:
-      - go-template
+      - boardgame-hub
     formats: [tar.gz]
     format_overrides:
       - goos: windows
@@ -34,16 +34,16 @@ archives:
 release:
   github:
     owner: nerdneilsfield
-    name: go-template
+    name: boardgame-hub
 
 dockers_v2:
-  - id: go-template
+  - id: boardgame-hub
     dockerfile: Dockerfile.goreleaser
     ids:
-      - go-template
+      - boardgame-hub
     images:
-      - nerdneils/go-template
-      - ghcr.io/nerdneilsfield/go-template
+      - nerdneils/boardgame-hub
+      - ghcr.io/nerdneilsfield/boardgame-hub
     tags:
       - "{{ .Tag }}"
       - "{{ if not .IsNightly }}latest{{ end }}"
@@ -51,10 +51,10 @@ dockers_v2:
       - linux/amd64
       - linux/arm64
     labels:
-      "io.artifacthub.package.readme-url": "https://raw.githubusercontent.com/nerdneilsfield/go-template/master/README.md"
+      "io.artifacthub.package.readme-url": "https://raw.githubusercontent.com/nerdneilsfield/boardgame-hub/master/README.md"
       "io.artifacthub.package.maintainers": "[{\"name\":\"dengqqi\",\"email\":\"dengqqi935@gmail.com\"}]"
       "io.artifacthub.package.license": "MIT"
-      "org.opencontainers.image.description": "Go template application."
+      "org.opencontainers.image.description": "Self-hosted multiplayer boardgame server."
       "org.opencontainers.image.created": "{{ .Date }}"
       "org.opencontainers.image.name": "{{ .ProjectName }}"
       "org.opencontainers.image.revision": "{{ .FullCommit }}"

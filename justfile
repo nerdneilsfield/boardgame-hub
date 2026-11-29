@@ -1,5 +1,5 @@
-projectname := "go-template"
-pkg := "github.com/nerdneilsfield/go-template"
+projectname := "boardgame-hub"
+pkg := "github.com/nerdneilsfield/boardgame-hub"
 version := `git describe --tags --always --dirty 2>/dev/null || echo dev`
 commit := `git rev-parse --short HEAD 2>/dev/null || echo none`
 date := `date -u +%Y-%m-%dT%H:%M:%SZ`
@@ -32,7 +32,7 @@ clean:
 
 # 显示测试覆盖率
 cover:
-    CGO_ENABLED=0 go test -v -race ./... -coverprofile=coverage.out
+    go test -v -race ./... -coverprofile=coverage.out
     go tool cover -func=coverage.out
 
 # 格式化 Go 文件

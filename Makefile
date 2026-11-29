@@ -1,5 +1,5 @@
-projectname := go-template
-PKG := github.com/nerdneilsfield/go-template
+projectname := boardgame-hub
+PKG := github.com/nerdneilsfield/boardgame-hub
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -28,7 +28,7 @@ clean: ## clean up environment
 	rm -rf coverage.out dist/ $(projectname) $(projectname).exe
 
 cover: ## display test coverage
-	CGO_ENABLED=0 go test -v -race ./... -coverprofile=coverage.out
+	go test -v -race ./... -coverprofile=coverage.out
 	go tool cover -func=coverage.out
 
 fmt: ## format go files

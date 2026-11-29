@@ -1,4 +1,4 @@
-// Package cmd defines the go-template command tree.
+// Package cmd defines the boardgame-hub command tree.
 package cmd
 
 import (
@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
-	"github.com/nerdneilsfield/go-template/internal/logging"
+	"github.com/nerdneilsfield/boardgame-hub/internal/logging"
 )
 
 type loggerKey struct{}
@@ -17,8 +17,8 @@ func NewRootCmd() *cobra.Command {
 	var verbose bool
 
 	cmd := &cobra.Command{
-		Use:           "go-template",
-		Short:         "go-template is a template for go projects.",
+		Use:           "boardgame-hub",
+		Short:         "boardgame-hub is a self-hosted multiplayer boardgame server.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
@@ -32,7 +32,7 @@ func NewRootCmd() *cobra.Command {
 
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "enable debug logging")
 
-	cmd.AddCommand(newVersionCmd())
+	cmd.AddCommand(newVersionCmd(), newServeCmd())
 	return cmd
 }
 

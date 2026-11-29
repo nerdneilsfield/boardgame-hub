@@ -4,6 +4,7 @@ ARG TARGETPLATFORM
 
 USER nonroot:nonroot
 WORKDIR /app
-COPY ${TARGETPLATFORM}/go-template /app/go-template
+COPY ${TARGETPLATFORM}/boardgame-hub /app/boardgame-hub
 
-ENTRYPOINT ["/app/go-template"]
+ENTRYPOINT ["/app/boardgame-hub"]
+CMD ["serve"]

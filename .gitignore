@@ -27,7 +27,13 @@ go.work.sum
 
 .vscode/
 .idea/
-dist/
-/go-template
+/dist/
+/boardgame-hub
+/internal/web/dist/*
+!/internal/web/dist/placeholder.txt
+web/node_modules/
+*.db
+*.db-wal
+*.db-shm
 coverage.out
 coverage.html
