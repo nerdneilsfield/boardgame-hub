@@ -551,12 +551,7 @@ func (r *room) resign(ctx context.Context, c *ClientConn) {
 	if r.settle(ctx, time.Now(), c) {
 		return
 	}
-	result := &engine.GameResult{Finished: true, Reason: "resign"}
-	for _, s := range r.seats {
-		if s.SeatID != c.seatID && (s.UserID != "" || s.Type == botSeat) {
-			result.Winners = append(result.Winners, s.SeatID)
-		}
-	}
+	result := &engine.GameResult{Finished: true, Reason: "resign", Winners: r.opponentsOf(c.seatID)}
 	event, err := json.Marshal(map[string]string{"type": "resign", "seatId": string(c.seatID)})
 	if err != nil {
 		r.internalError(c, "", err)
@@ -566,6 +561,29 @@ func (r *room) resign(ctx context.Context, c *ClientConn) {
 		SeatID: string(c.seatID), ActionID: "server:resign", ActionJSON: event, EventJSON: event,
 	}
 	r.commit(ctx, c, r.state, result, record, r.clock)
+}
+
+// opponentsOf lists the occupied seats that win when loser resigns or times
+// out. In four-seat team games (guandan, seats 0/2 vs 1/3) only the opposing
+// team wins; the loser's partner is not credited. In other games every other
+// occupied seat wins.
+func (r *room) opponentsOf(loser engine.SeatID) []engine.SeatID {
+	loserIdx := 0
+	if s := r.seat(loser); s != nil {
+		loserIdx = s.Index
+	}
+	teamGame := r.rules.ID() == "guandan"
+	winners := []engine.SeatID{}
+	for _, s := range r.seats {
+		if s.SeatID == loser || (s.UserID == "" && s.Type != botSeat) {
+			continue
+		}
+		if teamGame && s.Index%2 == loserIdx%2 {
+			continue
+		}
+		winners = append(winners, s.SeatID)
+	}
+	return winners
 }
 
 func (r *room) persistence() (players, control json.RawMessage, err error) {
@@ -638,6 +656,12 @@ func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState,
 	}
 	if r.status == finished {
 		r.broadcastRoom()
+		// A timeout can finish a match after everyone disconnected; without a
+		// connection leaving there is no detach to start the idle timer, so the
+		// room would never be reaped. Arm it now if it is still unset.
+		if len(r.conns) == 0 && len(r.spectators) == 0 && r.idleSince.IsZero() {
+			r.idleSince = time.Now()
+		}
 	}
 	r.eachClient(r.sendGame)
 	r.maybeTriggerBots(ctx)
@@ -663,12 +687,7 @@ func (r *room) settle(ctx context.Context, now time.Time, c *ClientConn) bool {
 // than the one that ran out of time wins. The result and the drained clock are
 // committed atomically.
 func (r *room) finishTimeout(ctx context.Context, c *ClientConn, seat engine.SeatID) {
-	result := &engine.GameResult{Finished: true, Reason: "timeout", Winners: []engine.SeatID{}}
-	for _, s := range r.seats {
-		if s.SeatID != seat && (s.UserID != "" || s.Type == botSeat) {
-			result.Winners = append(result.Winners, s.SeatID)
-		}
-	}
+	result := &engine.GameResult{Finished: true, Reason: "timeout", Winners: r.opponentsOf(seat)}
 	event, err := json.Marshal(map[string]string{"type": "timeout", "seatId": string(seat)})
 	if err != nil {
 		r.internalError(c, "", err)

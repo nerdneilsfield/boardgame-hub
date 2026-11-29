@@ -877,3 +877,71 @@ func TestGuandanAllBotsWithPublicSpectator(t *testing.T) {
 	}
 	t.Fatal("all-bot Guandan match failed to finish within 400 versions")
 }
+
+func TestGuandanResignAwardsOnlyOpposingTeam(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "guandan-resign.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var engines engine.Registry
+	engines.Register(guandan.New())
+	var bots bot.Registry
+	bots.Register("guandan", guandan_ai.New())
+	// Slow scheduler so the bots do not race the resignation.
+	m := NewManager(t.Context(), db, &engines, zap.NewNop(), bot.NewScheduler(time.Hour, time.Hour), &bots)
+	t.Cleanup(m.Close)
+	server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	t.Cleanup(server.Close)
+
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := m.Create(host.User, protocol.CreateRoomRequest{
+		GameID: "guandan", Config: json.RawMessage(`{"roundsMode":"single"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient{t: t}
+	s0 := client.join(server.URL, created.ID, host.Token, "player")
+	s0.read("room.state")
+	// Seats 1,2,3 become bots so the four-seat table can start with one human.
+	for _, seat := range []string{"s1", "s2", "s3"} {
+		s0.send(protocol.WSEnvelope{
+			Type: "room.seat_config", Payload: fmt.Appendf(nil, `{"seatId":"%s","type":"bot","botLevel":1}`, seat),
+		})
+		s0.read("room.state")
+	}
+	s0.send(protocol.WSEnvelope{Type: "room.start"})
+	s0.game(1)
+
+	// s0 resigns. Teams are s0+s2 vs s1+s3: only the opposing team wins and
+	// s0's partner s2 must not be credited.
+	s0.send(protocol.WSEnvelope{Type: "game.resign"})
+	state := s0.game(2)
+	if !state.Result.Finished || state.Result.Reason != "resign" {
+		t.Fatalf("resign result: %+v", state.Result)
+	}
+	got := []string{}
+	for _, w := range state.Result.Winners {
+		got = append(got, string(w))
+	}
+	if slices.Equal(got, []string{"s1", "s3"}) == false {
+		t.Fatalf("winners = %v, want [s1 s3] (partner s2 excluded)", got)
+	}
+	if slices.Contains(got, "s2") {
+		t.Fatal("partner s2 must not be a winner when s0 resigns")
+	}
+	// The persisted result matches the broadcast one.
+	replay, err := db.LoadReplay(t.Context(), created.ID)
+	if err != nil || replay.Match.Status != finished {
+		t.Fatalf("resign not persisted as finished: %+v (%v)", replay.Match, err)
+	}
+	var persisted engine.GameResult
+	if err := json.Unmarshal(replay.Match.ResultJSON, &persisted); err != nil || len(persisted.Winners) != 2 ||
+		persisted.Winners[0] != "s1" || persisted.Winners[1] != "s3" {
+		t.Fatalf("persisted winners: %+v (%v)", persisted.Winners, err)
+	}
+}

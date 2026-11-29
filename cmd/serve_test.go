@@ -440,10 +440,17 @@ func TestReplayUnknownMatchIsNotFound(t *testing.T) {
 }
 
 func TestRootServesPlaceholderWhenNotBuilt(t *testing.T) {
+	// Whether internal/web/dist holds a real index.html depends on whether
+	// `make build-web` has been run locally; the placeholder branch itself is
+	// covered by internal/web's fstest tests. Here we only require that "/"
+	// answers 200 with either the built SPA or the not-built hint.
 	server, _ := newTestServer(t)
 	status, body := doRequest(t, server, http.MethodGet, "/", "")
-	if status != http.StatusOK || !strings.Contains(body, "frontend not built") {
+	if status != http.StatusOK {
 		t.Fatalf("status %d body %q", status, body)
+	}
+	if !strings.Contains(body, "frontend not built") && !strings.Contains(body, "<html") {
+		t.Fatalf("body %q is neither the not-built hint nor index.html", body)
 	}
 	// API routes still win over the SPA fallback.
 	if status, _ := doRequest(t, server, http.MethodGet, "/healthz", ""); status != http.StatusOK {

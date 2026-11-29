@@ -1,6 +1,7 @@
 package web
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -116,15 +117,27 @@ func TestHandlerRejectsNonGET(t *testing.T) {
 }
 
 func TestDefaultHandlerWorksWithPlaceholderOnly(t *testing.T) {
-	// The committed repository ships only dist/placeholder.txt, so the
-	// default Handler must compile and answer with the hint.
+	// The committed repository ships only dist/placeholder.txt, but a local
+	// `make build-web` may have synced a real index.html into the embed dir.
+	// Either way the default Handler must answer 200 at "/": the built SPA
+	// when index.html exists, otherwise the not-built hint.
 	if _, err := distFS.ReadFile("dist/placeholder.txt"); err != nil {
 		t.Fatalf("embedded dist/placeholder.txt missing: %v", err)
 	}
 	h := Handler()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != notBuiltMessage {
-		t.Fatalf("default Handler: status %d body %q, want 200 %q", rec.Code, rec.Body.String(), notBuiltMessage)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default Handler: status %d, want 200", rec.Code)
+	}
+	_, indexErr := fs.ReadFile(distFS, "dist/index.html")
+	if indexErr == nil {
+		if body := rec.Body.String(); !strings.Contains(body, "<html") || strings.Contains(body, notBuiltMessage) {
+			t.Fatalf("built frontend: body %q, want real index.html", body)
+		}
+		return
+	}
+	if body := rec.Body.String(); body != notBuiltMessage {
+		t.Fatalf("default Handler: body %q, want %q", body, notBuiltMessage)
 	}
 }
