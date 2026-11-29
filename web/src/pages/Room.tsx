@@ -264,13 +264,24 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
 
           {room && room.myRole === "spectator" && (
             <section className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-600 shadow-sm">
-              你正在观战。
+              <h2 className="mb-3 text-sm font-semibold text-gray-900">操作</h2>
+              <p>你正在观战。</p>
+              {isHost && room.status === "waiting" && (
+                <>
+                  <div className="mt-2">
+                    <Button onClick={start} disabled={!allReady(room)}>
+                      开始对局
+                    </Button>
+                  </div>
+                  <p className="mt-2 text-xs text-gray-500">房主可将全部席位设为 Bot 后开始 AI 自我对战。</p>
+                </>
+              )}
               {isHost && isPlaying && (
                 <div className="mt-2 flex gap-2">
-                  <Button size="sm" variant="secondary" onClick={pause} disabled={room.paused}>
+                  <Button variant="secondary" onClick={pause} disabled={room.paused}>
                     暂停
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={resume} disabled={!room.paused}>
+                  <Button variant="secondary" onClick={resume} disabled={!room.paused}>
                     继续
                   </Button>
                 </div>
