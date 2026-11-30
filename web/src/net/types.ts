@@ -160,6 +160,7 @@ export type ClientFrame =
   | { type: "room.ready"; roomId: string; payload: { ready: boolean } }
   | { type: "room.seat_config"; roomId: string; payload: { seatId: string; type: SeatType; botLevel: number } }
   | { type: "room.start"; roomId: string }
+  | { type: "room.close"; roomId: string }
   | { type: "room.pause"; roomId: string }
   | { type: "room.resume"; roomId: string }
   | { type: "seat.takeover"; roomId: string; payload: { seatId: string } }

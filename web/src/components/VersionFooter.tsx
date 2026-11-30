@@ -30,6 +30,7 @@ export function VersionFooter() {
   return (
     <footer
       data-testid="version-footer"
+      data-surface="footer"
       title={title}
       className="mt-8 border-t border-gray-200/80 bg-white/60 backdrop-blur-sm"
     >

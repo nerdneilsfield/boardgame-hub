@@ -19,6 +19,26 @@ interface ReplayProps {
   matchId: string
 }
 
+/** 德州扑克动作的中文说法；事件里带 label 时优先用服务端的措辞。 */
+const HOLDEM_ACTION_LABELS: Record<string, string> = {
+  fold: "弃牌",
+  check: "过牌",
+  call: "跟注",
+  raise: "加注",
+  all_in: "全下",
+  next_hand: "开始下一手",
+}
+
+/** 斗地主叫分：0 分即不叫。 */
+function bidText(score: number | undefined): string {
+  return score && score > 0 ? `叫 ${score} 分` : "不叫"
+}
+
+function holdemText(action: string | undefined, label?: string): string {
+  if (label) return label
+  return (action ? HOLDEM_ACTION_LABELS[action] : "") || action || "行动"
+}
+
 type Load =
   | { kind: "loading" }
   | { kind: "forbidden" }
@@ -31,12 +51,29 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
   const nameOf = (seat: string | undefined) => (seat ? seatNames[seat] ?? seat : "")
   const ev = frame.event
   if (ev && typeof ev === "object") {
-    const e = ev as { type?: string; cards?: unknown[]; fromSeat?: string; toSeat?: string; uci?: string; pattern?: { type?: string; bombTier?: number; length?: number; mainRank?: number } }
+    const e = ev as {
+      type?: string
+      cards?: unknown[]
+      fromSeat?: string
+      toSeat?: string
+      uci?: string
+      score?: number
+      action?: string
+      label?: string
+      pattern?: { type?: string; bombTier?: number; length?: number; mainRank?: number }
+    }
     switch (e.type) {
       case "play":
         return `${who}出牌（${e.cards?.length ?? 0} 张${e.pattern ? `，${patternLabel(e.pattern)}` : ""}）`
       case "pass":
         return `${who}不出`
+      case "bid":
+        return `${who}${bidText(e.score)}`
+      case "action":
+        // 德州扑克的每个动作都走这里，label 由服务端给出更具体的说法。
+        return `${who}${holdemText(e.action, e.label)}`
+      case "next_hand":
+        return `${who}${holdemText("next_hand", e.label)}`
       case "tribute":
         return `${nameOf(e.fromSeat)} 向 ${nameOf(e.toSeat)} 进贡`
       case "return_tribute":
@@ -52,7 +89,7 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
   }
   const action = frame.action
   if (action && typeof action === "object") {
-    const a = action as { type?: string; uci?: string; cards?: unknown[] }
+    const a = action as { type?: string; uci?: string; cards?: unknown[]; score?: number }
     switch (a.type) {
       case "play":
         return `${who}出牌（${a.cards?.length ?? 0} 张）`
@@ -62,6 +99,15 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
         return `${who}进贡`
       case "return_tribute":
         return `${who}还贡`
+      case "bid":
+        return `${who}${bidText(a.score)}`
+      case "fold":
+      case "check":
+      case "call":
+      case "raise":
+      case "all_in":
+      case "next_hand":
+        return `${who}${holdemText(a.type)}`
       case "resign":
         return `${who}投降`
       case "timeout":

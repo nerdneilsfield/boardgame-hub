@@ -108,11 +108,301 @@ body {
   color: #64748b;
 }
 
-/* 牌面永远是清晰的白色实体牌，任何主题下都不被反色。 */
-[data-card-face="true"] {
+/* 深灰/暖石/石板文字：浅色主题下接近纯黑，暗色主题必须抬到浅色才读得清。 */
+:root[data-theme="dark"] .text-gray-800 {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .text-stone-700 {
+  color: #d6d3d1;
+}
+
+:root[data-theme="dark"] .text-stone-600 {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .text-slate-700 {
+  color: #cbd5e1;
+}
+
+/* 琥珀色标签在深色面上用暖金，既守住“琥珀=强调”的语义又足够亮。 */
+:root[data-theme="dark"] .text-amber-900 {
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] .text-amber-800 {
+  color: #fcd34d;
+}
+
+/* 半透明白底（次级按钮、页脚、席位药丸、辅助提示）改深石板半透明。 */
+:root[data-theme="dark"] .bg-white\/90,
+:root[data-theme="dark"] .bg-white\/85,
+:root[data-theme="dark"] .bg-white\/80,
+:root[data-theme="dark"] .bg-white\/75,
+:root[data-theme="dark"] .bg-white\/60 {
+  background-color: rgba(30, 41, 59, 0.92);
+  color: #e2e8f0;
+}
+
+/* 淡彩底色：不改颜色就只剩刺眼的粉彩，改成同色系深色调 + 高对比文字。 */
+:root[data-theme="dark"] .bg-amber-50,
+:root[data-theme="dark"] .bg-amber-50\/95,
+:root[data-theme="dark"] .bg-amber-50\/80,
+:root[data-theme="dark"] .bg-amber-50\/70,
+:root[data-theme="dark"] .bg-amber-50\/60,
+:root[data-theme="dark"] .bg-amber-50\/50 {
+  background-color: rgba(180, 83, 9, 0.22);
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] .bg-amber-100 {
+  background-color: rgba(180, 83, 9, 0.32);
+  color: #fef3c7;
+}
+
+:root[data-theme="dark"] .bg-blue-50 {
+  background-color: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] .bg-emerald-50,
+:root[data-theme="dark"] .bg-emerald-50\/80,
+:root[data-theme="dark"] .bg-emerald-50\/70 {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+
+:root[data-theme="dark"] .bg-stone-100 {
+  background-color: #263244;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .bg-stone-200\/80 {
+  background-color: rgba(38, 50, 68, 0.85);
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .bg-slate-100 {
+  background-color: #263244;
+  color: #cbd5e1;
+}
+
+/* 状态色淡底（警告 / 危险 / 成功 / 信息）同样换成深色调 + 高对比文字。 */
+:root[data-theme="dark"] .bg-yellow-50,
+:root[data-theme="dark"] .bg-yellow-100 {
+  background-color: rgba(202, 138, 4, 0.18);
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] .bg-red-50,
+:root[data-theme="dark"] .bg-red-100,
+:root[data-theme="dark"] .bg-rose-50,
+:root[data-theme="dark"] .bg-rose-100 {
+  background-color: rgba(225, 29, 72, 0.16);
+  color: #fecdd3;
+}
+
+:root[data-theme="dark"] .bg-green-50,
+:root[data-theme="dark"] .bg-green-100,
+:root[data-theme="dark"] .bg-teal-50 {
+  background-color: rgba(13, 148, 136, 0.18);
+  color: #99f6e4;
+}
+
+:root[data-theme="dark"] .bg-sky-100,
+:root[data-theme="dark"] .bg-indigo-50,
+:root[data-theme="dark"] .bg-indigo-100,
+:root[data-theme="dark"] .bg-blue-100 {
+  background-color: rgba(59, 130, 246, 0.22);
+  color: #bfdbfe;
+}
+
+:root[data-theme="dark"] .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+}
+
+:root[data-theme="dark"] .bg-sky-900\/10 {
+  background-color: rgba(56, 189, 248, 0.18);
+}
+
+:root[data-theme="dark"] .bg-gray-200,
+:root[data-theme="dark"] .bg-gray-200\/70 {
+  background-color: #273549;
+  color: #cbd5e1;
+}
+
+/* 三款牌类桌面的宣纸米白 HUD / 手牌坞 / 历史面板在暗夜下切深石板。 */
+:root[data-theme="dark"] .bg-\[\#fbf7ef\] {
+  background-color: #172133;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .text-sky-900,
+:root[data-theme="dark"] .text-sky-800,
+:root[data-theme="dark"] .text-sky-700 {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] .text-blue-800,
+:root[data-theme="dark"] .text-blue-700,
+:root[data-theme="dark"] .text-blue-600 {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] .text-emerald-900,
+:root[data-theme="dark"] .text-emerald-800,
+:root[data-theme="dark"] .text-emerald-700 {
+  color: #6ee7b7;
+}
+
+:root[data-theme="dark"] .text-emerald-800\/75,
+:root[data-theme="dark"] .text-emerald-800\/70 {
+  color: rgba(167, 243, 208, 0.85);
+}
+
+:root[data-theme="dark"] .bg-orange-100 {
+  background-color: rgba(234, 88, 12, 0.2);
+  color: #fed7aa;
+}
+
+/* 浅色渐变的停靠点也要压暗：只改 background-color 管不到渐变背景，
+ * 高亮的牌型行、提示卡都是 "from-… to-…" 的浅色渐变。 */
+:root[data-theme="dark"] .from-white {
+  --tw-gradient-from: #1e293b;
+}
+
+:root[data-theme="dark"] .via-white {
+  --tw-gradient-via: #1e293b;
+}
+
+:root[data-theme="dark"] .via-yellow-50 {
+  --tw-gradient-via: rgba(180, 83, 9, 0.18);
+}
+
+:root[data-theme="dark"] .to-white {
+  --tw-gradient-to: #1e293b;
+}
+
+:root[data-theme="dark"] .from-amber-50 {
+  --tw-gradient-from: rgba(180, 83, 9, 0.22);
+}
+
+:root[data-theme="dark"] .to-amber-50 {
+  --tw-gradient-to: rgba(180, 83, 9, 0.22);
+}
+
+:root[data-theme="dark"] .from-amber-100 {
+  --tw-gradient-from: rgba(180, 83, 9, 0.3);
+}
+
+:root[data-theme="dark"] .to-amber-100 {
+  --tw-gradient-to: rgba(120, 53, 15, 0.3);
+}
+
+:root[data-theme="dark"] .to-amber-200 {
+  --tw-gradient-to: rgba(120, 53, 15, 0.34);
+}
+
+:root[data-theme="dark"] .to-emerald-100 {
+  --tw-gradient-to: rgba(16, 185, 129, 0.24);
+}
+
+:root[data-theme="dark"] .to-slate-50 {
+  --tw-gradient-to: #1e293b;
+}
+
+/* ghost 按钮的黑色叠加在深色背景上几乎不可见，换成浅色高光。 */
+:root[data-theme="dark"] .hover\:bg-black\/5:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* ---- 房间页语义面料：标题栏 / 侧栏面板 / 我的席位 / 页脚 ---- */
+:root[data-theme="dark"] [data-surface="room-header"] {
+  background-image: linear-gradient(to right, #162033, #1b2739 55%, #162033);
+  border-color: rgba(251, 191, 36, 0.18);
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+}
+
+/* 房间名用渐变文字，暗色下把两端换成暖金到象牙白才看得见。 */
+:root[data-theme="dark"] [data-surface="room-header"] .from-amber-900 {
+  --tw-gradient-from: #fde68a;
+}
+
+:root[data-theme="dark"] [data-surface="room-header"] .to-stone-700 {
+  --tw-gradient-to: #f5f5f4;
+}
+
+:root[data-theme="dark"] [data-surface="panel"] {
+  background-image: linear-gradient(to bottom, #1b2739, #16202f);
+  border-color: #334155;
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.4);
+}
+
+:root[data-theme="dark"] [data-surface="seat-mine"] {
+  background-image: linear-gradient(to bottom, rgba(180, 83, 9, 0.32), rgba(120, 53, 15, 0.22));
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+:root[data-theme="dark"] [data-surface="footer"] {
+  background-color: rgba(22, 32, 51, 0.88);
+  border-top-color: #334155;
+  color: #94a3b8;
+}
+
+/* 德扑摊牌浮层在深色桌布上必须不透明高对比，避免按钮与字样沉进绿绒底色。 */
+:root[data-theme="dark"] [data-showdown="true"] {
+  background-image: linear-gradient(135deg, rgba(30, 41, 59, 0.97), rgba(30, 41, 59, 0.95) 50%, rgba(6, 78, 59, 0.96));
+  border-color: rgba(251, 191, 36, 0.8);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65);
+}
+
+/* 牌面永远是清晰的白色实体牌，任何主题下都不被反色。
+ * 用 [data-card-face] 而不是 ="true"，教学页的小牌用了 "rank"/"big-joker" 等取值。 */
+[data-card-face] {
   background-color: #ffffff !important;
   color: #111827 !important;
   border-color: #e5e7eb !important;
+}
+
+/* 牌面里的点数/花色文字与象牙底渐变不能被上面的暗色主题覆盖，红黑两色都要留在白牌上。 */
+:root[data-theme="dark"] [data-card-face] .from-white {
+  --tw-gradient-from: #ffffff;
+}
+
+:root[data-theme="dark"] [data-card-face] .via-white {
+  --tw-gradient-via: #ffffff;
+}
+
+:root[data-theme="dark"] [data-card-face] .to-white {
+  --tw-gradient-to: #ffffff;
+}
+
+:root[data-theme="dark"] [data-card-face] .from-amber-50 {
+  --tw-gradient-from: #fffbeb;
+}
+
+:root[data-theme="dark"] [data-card-face] .to-amber-100 {
+  --tw-gradient-to: #fef3c7;
+}
+
+:root[data-theme="dark"] [data-card-face] .bg-white\/80 {
+  background-color: rgba(255, 255, 255, 0.85);
+}
+
+:root[data-theme="dark"] [data-card-face] .text-gray-900,
+:root[data-theme="dark"] [data-card-face] .text-gray-800,
+:root[data-theme="dark"] [data-card-face] .text-gray-700,
+:root[data-theme="dark"] [data-card-face] .text-slate-900,
+:root[data-theme="dark"] [data-card-face] .text-stone-700 {
+  color: #111827;
+}
+
+:root[data-theme="dark"] [data-card-face] .text-red-600,
+:root[data-theme="dark"] [data-card-face] .text-rose-600 {
+  color: #dc2626;
 }
 
 /* 炸弹：短促有力的震屏。 */

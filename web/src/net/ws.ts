@@ -5,6 +5,7 @@ export type WsStatus = "idle" | "connecting" | "open" | "reconnecting" | "closed
 export interface WsHandlers {
   onFrame: (frame: ServerFrame) => void
   onStatus: (status: WsStatus) => void
+  onClosed?: (code: number, reason: string) => void
 }
 
 export interface WsConnectOptions {
@@ -79,14 +80,15 @@ export class RoomWs {
       }
       this.handlers.onFrame(frame)
     }
-    ws.onerror = () => {
+    ws.onclose = (ev: CloseEvent) => {
       if (this.ws !== ws) return
       this.teardown(ws)
-      this.scheduleRetry()
-    }
-    ws.onclose = () => {
-      if (this.ws !== ws) return
-      this.teardown(ws)
+      if (ev.code === 4002 || ev.code === 4001 || ev.code === 1008) {
+        this.closedByUser = true
+        this.handlers.onStatus("closed")
+        this.handlers.onClosed?.(ev.code, ev.reason)
+        return
+      }
       this.scheduleRetry()
     }
   }
@@ -94,7 +96,6 @@ export class RoomWs {
   private teardown(ws: WebSocket): void {
     ws.onopen = null
     ws.onmessage = null
-    ws.onerror = null
     ws.onclose = null
     if (this.ws === ws) this.ws = null
   }

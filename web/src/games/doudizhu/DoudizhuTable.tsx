@@ -3,6 +3,7 @@ import { playSound } from "../../audio/sound"
 import { Button } from "../../components/Button"
 import { useAssist } from "../../store/assist"
 import { GUANDAN_THEMES, usePrefs } from "../../store/prefs"
+import { botLevelLabel } from "../../utils/botLevels"
 import {
   bidLabel,
   bombBanner,
@@ -568,7 +569,7 @@ export function DoudizhuTable({
   const botPillOf = (seat: string) => {
     const meta = metaOf(seat)
     if (meta?.type !== "bot") return undefined
-    return `Bot·${meta.botLevel === 3 ? "困难" : meta.botLevel === 2 ? "普通" : "简单"}`
+    return `Bot·${botLevelLabel(meta.botLevel)}`
   }
   const onlineOf = (seat: string) => {
     const meta = metaOf(seat)

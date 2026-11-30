@@ -13,8 +13,11 @@ export function parseLearnGame(segment: string | undefined): GameId {
 export function Learn({ gameId }: { gameId: GameId }) {
   return (
     <div className="mx-auto max-w-4xl px-4 py-6">
-      <header className="relative mb-6 overflow-hidden rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" aria-hidden="true" />
+      <header className="relative mb-6 rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
+        {/* 圆角裁切与暖金辉光都在装饰层里，标题栏本体不裁剪，外观浮层才能居中展开。 */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl" aria-hidden="true">
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" />
+        </div>
         <div className="relative flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -29,9 +32,7 @@ export function Learn({ gameId }: { gameId: GameId }) {
               <p className="text-xs text-amber-200/80">Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克</p>
             </div>
           </div>
-          <div className="rounded-xl border border-white/15 bg-white/10 p-2 backdrop-blur-sm">
-            <PrefsToolbar gameId={gameId} />
-          </div>
+          <PrefsToolbar gameId={gameId} surface="dark" />
         </div>
       </header>
       <LearnContent gameId={gameId} onSelectGame={(id) => navigate(`/learn/${id}`)} />

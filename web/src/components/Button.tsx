@@ -7,6 +7,9 @@ const variants: Record<string, string> = {
     "bg-gradient-to-b from-rose-500 to-rose-700 text-white shadow-sm shadow-rose-900/25 ring-1 ring-inset ring-white/20 hover:from-rose-400 hover:to-rose-600 disabled:from-gray-300 disabled:to-gray-300 disabled:shadow-none disabled:ring-0",
   secondary:
     "border border-gray-300/90 bg-white/90 text-gray-800 shadow-xs hover:border-amber-400/70 hover:bg-amber-50/70 disabled:text-gray-400 disabled:hover:bg-white/90 disabled:hover:border-gray-300/90",
+  // 暗色标题栏（大厅 / 学习中心）上的次级按钮：半透明描边，主题切换下保持可读。
+  onDark:
+    "border border-white/25 bg-white/10 text-amber-50 shadow-xs backdrop-blur-sm hover:border-amber-300/80 hover:bg-white/20 disabled:border-white/10 disabled:bg-white/5 disabled:text-white/35",
   ghost: "text-gray-600 hover:bg-black/5 hover:text-gray-900 disabled:text-gray-400 disabled:hover:bg-transparent",
 }
 

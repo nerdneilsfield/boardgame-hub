@@ -9,7 +9,7 @@ import type { DoudizhuView } from "../games/doudizhu/model"
 import type { HoldemView } from "../games/holdem/model"
 import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import { LearnContent } from "../learn/LearnContent"
-import { getRoom } from "../net/api"
+import { deleteRoom, getRoom } from "../net/api"
 import type { GameId, GameResult, Role, RoomSummary, Seat, SpectatorViewMode } from "../net/types"
 import { useAssist } from "../store/assist"
 import { useRoom } from "../store/room"
@@ -18,6 +18,7 @@ import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
 import { PHASE_LABELS, rankLabel, type GuandanEvent, type GuandanView } from "../games/guandan/model"
 import { PHASE_LABELS as DOUDIZHU_PHASE_LABELS } from "../games/doudizhu/model"
 import { formatChips } from "../games/holdem/model"
+import { BOT_LEVELS, BOT_LEVEL_LABELS, botLevelLabel } from "../utils/botLevels"
 import { poeticBotName, poeticRoomName, poeticRoomSubtitle } from "../utils/poeticNames"
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
@@ -34,9 +35,6 @@ const WS_LABELS: Record<string, string> = {
   reconnecting: "重连中…",
   closed: "已断开",
 }
-
-const BOT_LEVELS = [1, 2, 3]
-const BOT_LEVEL_LABELS: Record<number, string> = { 1: "简单", 2: "普通", 3: "困难" }
 
 /** 各游戏观战视角选项；`all` 仅全 Bot 桌可用，由 Room 过滤。 */
 const SPECTATOR_VIEW_OPTIONS: Record<string, { mode: SpectatorViewMode; label: string }[]> = {
@@ -73,6 +71,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const ready = useSession((s) => s.ready)
   const init = useSession((s) => s.init)
   const status = useRoom((s) => s.status)
+  const closedByHost = useRoom((s) => s.closedByHost)
   const room = useRoom((s) => s.room)
   const game = useRoom((s) => s.game)
   const lastError = useRoom((s) => s.lastError)
@@ -82,6 +81,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const assistEnabled = useAssist((s) => s.enabled)
   const connect = useRoom((s) => s.connect)
   const disconnect = useRoom((s) => s.disconnect)
+  const closeRoom = useRoom((s) => s.closeRoom)
   const setReady = useRoom((s) => s.setReady)
   const setSeat = useRoom((s) => s.setSeat)
   const claimSeat = useRoom((s) => s.claimSeat)
@@ -97,6 +97,47 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
 
   const [learnOpen, setLearnOpen] = useState(false)
   const [summaryGameId, setSummaryGameId] = useState<GameId | undefined>(undefined)
+  const [confirmAction, setConfirmAction] = useState<null | "close" | "restart" | "reseat">(null)
+  const [closing, setClosing] = useState(false)
+
+  useEffect(() => {
+    if (!confirmAction) return
+    const timer = window.setTimeout(() => setConfirmAction(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmAction])
+
+  const handleCloseRoom = async () => {
+    if (confirmAction !== "close") {
+      setConfirmAction("close")
+      return
+    }
+    if (closing) return
+    setConfirmAction(null)
+    setClosing(true)
+    try {
+      if (guest) {
+        await deleteRoom(roomId, guest.token)
+      } else {
+        closeRoom()
+      }
+      navigate("/")
+    } catch {
+      closeRoom()
+      navigate("/")
+    } finally {
+      setClosing(false)
+    }
+  }
+
+  const handleMidGameRematch = (autoStart: boolean) => {
+    const key = autoStart ? "restart" : "reseat"
+    if (confirmAction !== key) {
+      setConfirmAction(key)
+      return
+    }
+    setConfirmAction(null)
+    rematch(autoStart)
+  }
 
   useEffect(() => {
     if (!ready) void init()
@@ -333,7 +374,10 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-      <header className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-900/15 bg-gradient-to-r from-[#fffdf7] via-white to-[#fdf6e8] px-4 py-3 shadow-[0_2px_10px_rgba(120,72,24,0.08)] ring-1 ring-white/70">
+      <header
+        data-surface="room-header"
+        className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-900/15 bg-gradient-to-r from-[#fffdf7] via-white to-[#fdf6e8] px-4 py-3 shadow-[0_2px_10px_rgba(120,72,24,0.08)] ring-1 ring-white/70"
+      >
         <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
           ← 返回大厅
         </Button>
@@ -389,7 +433,16 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         </div>
       )}
 
-      {!room && status !== "open" && (
+      {closedByHost && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>该房间已由房主关闭。</span>
+          <Button size="sm" onClick={() => navigate("/")}>
+            返回大厅
+          </Button>
+        </div>
+      )}
+
+      {!closedByHost && !room && status !== "open" && (
         <div className="mb-3 rounded-md bg-yellow-50 px-3 py-2 text-sm text-yellow-800">
           正在连接房间…若长时间未连接，请确认服务端已启动。
         </div>
@@ -491,7 +544,10 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         </div>
 
         <aside className="space-y-4">
-          <section className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60">
+          <section
+            data-surface="panel"
+            className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60"
+          >
             <h2 className="mb-3 text-sm font-semibold text-gray-900">席位</h2>
             {room ? (
               <ul className="space-y-2">
@@ -519,7 +575,10 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
             {room && room.spectatorCount > 0 && <p className="mt-3 text-xs text-gray-500">观战 {room.spectatorCount} 人</p>}
           </section>
 
-          <section className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60">
+          <section
+            data-surface="panel"
+            className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60"
+          >
             <h2 className="mb-3 text-sm font-semibold text-gray-900">操作</h2>
             {room && room.status === "waiting" && (
               <>
@@ -558,6 +617,12 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                       <Button variant="secondary" onClick={resume} disabled={!room.paused}>
                         继续
                       </Button>
+                      <Button variant="secondary" onClick={() => handleMidGameRematch(true)} disabled={belowMin}>
+                        {confirmAction === "restart" ? "确认重开？" : "重开一局"}
+                      </Button>
+                      <Button variant="secondary" onClick={() => handleMidGameRematch(false)}>
+                        {confirmAction === "reseat" ? "确认重新选座？" : "重新选座"}
+                      </Button>
                     </>
                   )}
                   {room.myRole === "player" && !finished && (
@@ -584,6 +649,13 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                     </Button>
                   </>
                 )}
+              </div>
+            )}
+            {room && isHost && !closedByHost && (
+              <div className="mt-3 border-t border-gray-200/80 pt-3">
+                <Button size="sm" variant="danger" disabled={closing} onClick={() => void handleCloseRoom()}>
+                  {closing ? "关闭中…" : confirmAction === "close" ? "确认关闭房间？" : "关闭房间"}
+                </Button>
               </div>
             )}
           </section>
@@ -663,7 +735,10 @@ function SeatRow({ seat, roomId, gameId, roomStatus, thinking, canControl, canTa
   const isEmptyHuman = seat.type === "human" && !seat.userId
   const iHoldAnotherSeat = !!mySeatId && mySeatId !== seat.seatId
   return (
-    <li className={`rounded-lg border p-3 shadow-sm transition-shadow hover:shadow-md ${isMine ? "border-amber-400 bg-gradient-to-b from-amber-50 to-amber-100/60 ring-1 ring-amber-300/60" : "border-gray-200 bg-white"}`}>
+    <li
+      data-surface={isMine ? "seat-mine" : undefined}
+      className={`rounded-lg border p-3 shadow-sm transition-shadow hover:shadow-md ${isMine ? "border-amber-400 bg-gradient-to-b from-amber-50 to-amber-100/60 ring-1 ring-amber-300/60" : "border-gray-200 bg-white"}`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate text-sm font-medium text-gray-900">
@@ -671,7 +746,7 @@ function SeatRow({ seat, roomId, gameId, roomStatus, thinking, canControl, canTa
             {seat.type === "bot" ? (
               <>
                 <span className="ml-2 text-stone-700" data-testid={`bot-name-${seat.seatId}`}>{botTitle}</span>
-                <span className="ml-1.5 rounded bg-stone-200/80 px-1.5 py-px text-[10px] font-normal text-stone-600">Bot·{BOT_LEVEL_LABELS[seat.botLevel] ?? seat.botLevel}</span>
+                <span className="ml-1.5 rounded bg-stone-200/80 px-1.5 py-px text-[10px] font-normal text-stone-600">Bot·{botLevelLabel(seat.botLevel)}</span>
               </>
             ) : (
               <span className="ml-2 text-gray-600">{seat.nickname || seat.userId || "空位"}</span>
@@ -703,7 +778,7 @@ function SeatRow({ seat, roomId, gameId, roomStatus, thinking, canControl, canTa
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
           <select
             value={seat.type}
-            onChange={(e) => onSetSeat(seat.seatId, e.target.value as "human" | "bot", seat.botLevel || 1)}
+            onChange={(e) => onSetSeat(seat.seatId, e.target.value as "human" | "bot", seat.botLevel || 2)}
             className="rounded border border-gray-300 px-2 py-1"
             aria-label={`${seat.seatId} 类型`}
           >
@@ -712,7 +787,7 @@ function SeatRow({ seat, roomId, gameId, roomStatus, thinking, canControl, canTa
           </select>
           {seat.type === "bot" && (
             <select
-              value={seat.botLevel || 1}
+              value={seat.botLevel || 2}
               onChange={(e) => onSetSeat(seat.seatId, "bot", Number(e.target.value))}
               className="rounded border border-gray-300 px-2 py-1"
               aria-label={`${seat.seatId} Bot 难度`}

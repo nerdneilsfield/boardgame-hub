@@ -107,6 +107,10 @@ export async function getRoom(id: string): Promise<RoomSummary> {
   return request<RoomSummary>("GET", `/api/rooms/${encodeURIComponent(id)}`, undefined, loadGuest()?.token)
 }
 
+export async function deleteRoom(roomId: string, token: string): Promise<void> {
+  await request<void>("DELETE", `/api/rooms/${encodeURIComponent(roomId)}`, undefined, token)
+}
+
 export async function listMatches(): Promise<MatchSummary[]> {
   const data = await request<{ matches: MatchSummary[] }>("GET", "/api/matches", undefined, loadGuest()?.token)
   return data.matches ?? []

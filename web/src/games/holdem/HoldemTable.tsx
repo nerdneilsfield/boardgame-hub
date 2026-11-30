@@ -3,6 +3,7 @@ import { playSound } from "../../audio/sound"
 import { Button } from "../../components/Button"
 import { useAssist } from "../../store/assist"
 import { GUANDAN_THEMES, usePrefs } from "../../store/prefs"
+import { botLevelLabel } from "../../utils/botLevels"
 import { PlayingCardBack, PlayingCardFace } from "../doudizhu/DoudizhuTable"
 import {
   actionLabel,
@@ -271,7 +272,7 @@ export function HoldemTable({
   const botPillOf = (seat: string) => {
     const meta = seatsMeta.find((m) => m.seatId === seat)
     if (meta?.type !== "bot") return undefined
-    return `Bot·${meta.botLevel === 3 ? "困难" : meta.botLevel === 2 ? "普通" : "简单"}`
+    return `Bot·${botLevelLabel(meta.botLevel)}`
   }
   const onlineOf = (seat: string) => {
     const meta = seatsMeta.find((m) => m.seatId === seat)
@@ -486,7 +487,7 @@ export function HoldemTable({
 
           {showShowdown && (
             <div
-              className="animate-modal-in mt-1 w-full rounded-2xl border-2 border-amber-400 bg-gradient-to-br from-amber-100 via-yellow-50 to-emerald-100 p-3 text-center shadow-2xl ring-4 ring-amber-200/50"
+              className="animate-modal-in relative z-30 mt-1 w-full rounded-2xl border-2 border-amber-400 bg-gradient-to-br from-amber-100 via-yellow-50 to-emerald-100 p-3 text-center shadow-2xl ring-4 ring-amber-200/50"
               data-showdown="true"
             >
               <div className="text-xl leading-none" aria-hidden>

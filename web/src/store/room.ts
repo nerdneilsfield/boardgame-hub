@@ -5,6 +5,7 @@ import { RoomWs, newActionId, type WsStatus } from "../net/ws"
 interface RoomStore {
   roomId: string | null
   status: WsStatus
+  closedByHost: boolean
   room: RoomStatePayload | null
   game: GameStatePayload | null
   lastError: { code: string; message: string } | null
@@ -14,6 +15,7 @@ interface RoomStore {
 
   connect: (roomId: string, token: string, role: Role) => void
   disconnect: () => void
+  closeRoom: () => void
   send: (frame: ClientFrame) => boolean
 
   setReady: (ready: boolean) => void
@@ -86,6 +88,7 @@ export const useRoom = create<RoomStore>((set, get) => {
   return {
     roomId: null,
     status: "idle",
+    closedByHost: false,
     room: null,
     game: null,
     lastError: null,
@@ -94,15 +97,22 @@ export const useRoom = create<RoomStore>((set, get) => {
 
     connect: (roomId, token, role) => {
       if (ws) ws.close()
-      set({ roomId, room: null, game: null, lastError: null, ...HINT_IDLE })
-      ws = new RoomWs({ onFrame: handleFrame, onStatus: (status) => set({ status }) })
+      set({ roomId, room: null, game: null, lastError: null, closedByHost: false, ...HINT_IDLE })
+      ws = new RoomWs({
+        onFrame: handleFrame,
+        onStatus: (status) => set({ status }),
+        onClosed: (code) => {
+          if (code === 4002) set({ closedByHost: true, ...HINT_IDLE })
+        },
+      })
       ws.connect({ roomId, token, role })
     },
     disconnect: () => {
       ws?.close()
       ws = null
-      set({ roomId: null, status: "idle", room: null, game: null, lastError: null, ...HINT_IDLE })
+      set({ roomId: null, status: "idle", room: null, game: null, lastError: null, closedByHost: false, ...HINT_IDLE })
     },
+    closeRoom: () => void get().send({ type: "room.close", roomId: get().roomId ?? "" }),
     send: (frame) => (ws ? ws.send(frame) : false),
 
     setReady: (ready) => void get().send({ type: "room.ready", roomId: get().roomId ?? "", payload: { ready } }),

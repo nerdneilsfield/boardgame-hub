@@ -6,6 +6,7 @@ import { useAssist } from "../../store/assist"
 import { GUANDAN_THEMES, usePrefs } from "../../store/prefs"
 import type { EngineHintPayload, SpectatorViewMode } from "../../net/types"
 import { EngineBadge } from "../chess/ChessBoard"
+import { botLevelLabel } from "../../utils/botLevels"
 import {
   finishRankLabel,
   isBombPattern,
@@ -561,7 +562,7 @@ export function GuandanTable({
   const botPillOf = (seat: string) => {
     const m = metaOf(seat)
     if (m?.type !== "bot") return undefined
-    return `Bot·${m.botLevel === 3 ? "困难" : m.botLevel === 2 ? "普通" : "简单"}`
+    return `Bot·${botLevelLabel(m.botLevel)}`
   }
   const subOf = (seat: string) => {
     const m = metaOf(seat)

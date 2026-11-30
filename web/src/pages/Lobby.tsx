@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { createRoom, ensureGuest, listMatches, listRooms } from "../net/api"
+import { createRoom, deleteRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
 import type { DoudizhuConfig, GameId, GuandanConfig, HoldemConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
@@ -555,6 +555,32 @@ export function Lobby() {
   const [timeControl, setTimeControl] = useState<TimeControl | null>(PRESETS[0]!.value)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null)
+  const [closingRoomId, setClosingRoomId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!confirmCloseId) return
+    const timer = window.setTimeout(() => setConfirmCloseId(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmCloseId])
+
+  const handleCloseLobbyRoom = async (id: string) => {
+    if (!guest || closingRoomId) return
+    if (confirmCloseId !== id) {
+      setConfirmCloseId(id)
+      return
+    }
+    setConfirmCloseId(null)
+    setClosingRoomId(id)
+    try {
+      await deleteRoom(id, guest.token)
+      await Promise.all([refresh(), refreshMatches()])
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setClosingRoomId(null)
+    }
+  }
 
   useEffect(() => {
     if (!ready) void init()
@@ -636,8 +662,11 @@ export function Lobby() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-6">
       {/* 顶栏 */}
-      <header className="relative mb-8 overflow-hidden rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" aria-hidden="true" />
+      <header className="relative mb-8 rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
+        {/* 圆角裁切与暖金辉光都在装饰层里，标题栏本体不裁剪，外观浮层才能居中展开。 */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl" aria-hidden="true">
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" />
+        </div>
         <div className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <CrownCrest />
@@ -657,7 +686,7 @@ export function Lobby() {
             />
             <Button
               size="sm"
-              variant="secondary"
+              variant="onDark"
               disabled={!nickname.trim() || nickname.trim() === guest?.nickname}
               onClick={() => void setNickname(nickname)}
             >
@@ -677,10 +706,10 @@ export function Lobby() {
               <BrushIcon />
               换雅号
             </button>
-            <Button size="sm" variant="secondary" onClick={() => navigate("/learn")}>
+            <Button size="sm" variant="onDark" onClick={() => navigate("/learn")}>
               规则教程
             </Button>
-            <PrefsToolbar />
+            <PrefsToolbar surface="dark" />
           </div>
         </div>
       </header>
@@ -1083,6 +1112,16 @@ export function Lobby() {
                   <Button size="sm" variant="secondary" onClick={() => navigate(`/rooms/${room.id}?role=spectator`)}>
                     观战
                   </Button>
+                  {guest && room.hostId === guest.userId && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={closingRoomId === room.id}
+                      onClick={() => void handleCloseLobbyRoom(room.id)}
+                    >
+                      {closingRoomId === room.id ? "关闭中…" : confirmCloseId === room.id ? "确认关闭？" : "关闭"}
+                    </Button>
+                  )}
                 </li>
               )
             })}
