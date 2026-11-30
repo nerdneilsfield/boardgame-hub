@@ -16,6 +16,19 @@ export interface GuandanPattern {
 
 export type GuandanPhase = "playing" | "tribute" | "return_tribute" | "finished"
 
+/** 后端随 view 下发的当前规则摘要。 */
+export interface GuandanRulesView {
+  preset: string
+  shuffleMode: string
+  tributeEnabled: boolean
+  returnMaxRank: number
+  wildcardEnabled: boolean
+  passAMode: string
+  mustPlayLevels?: number[]
+  firstLeadMode: string
+  aceFails: [number, number]
+}
+
 export interface GuandanView {
   phase: GuandanPhase
   round: number
@@ -32,6 +45,60 @@ export interface GuandanView {
   lastPlay: { seat: string; cards: GuandanCard[]; pattern: GuandanPattern } | null
   passCount: number
   tributeInfo?: Record<string, unknown> | null
+  rules?: GuandanRulesView
+  /** 四席各自在「本圈」的动作（live 局必有；旧回放可能缺省）。 */
+  tablePlays?: Record<string, GuandanTableAction>
+  /** 本副按时间顺序的全部出牌记录（100% 公开信息）。 */
+  playHistory?: GuandanPlayRecord[]
+}
+
+/** 某席位在当前一圈里的动作。 */
+export interface GuandanTableAction {
+  type: "play" | "pass"
+  cards?: GuandanCard[]
+  pattern?: GuandanPattern
+}
+
+/** 本副历史里的一手出牌。 */
+export interface GuandanPlayRecord {
+  seat: string
+  cards: GuandanCard[]
+  pattern: GuandanPattern
+}
+
+const PRESET_LABELS: Record<string, string> = {
+  standard: "国标竞技",
+  jiangsu: "江苏传统",
+  anhui: "安徽休闲",
+  custom: "自定义",
+}
+
+const SHUFFLE_LABELS: Record<string, string> = {
+  standard: "标准随机",
+  riffle: "实牌轻洗",
+  no_shuffle: "不洗牌·炸弹场",
+}
+
+const PASS_A_LABELS: Record<string, string> = {
+  standard: "国标过A",
+  three_fail_reset: "3次过A打回2",
+  any_head: "头游即过A",
+}
+
+export function passALabel(mode: string | undefined): string {
+  if (!mode) return ""
+  return PASS_A_LABELS[mode] ?? mode
+}
+
+/** 已知预设/洗牌模式返回中文，未知值原样返回，空值返回空串。 */
+export function presetLabel(preset: string | undefined): string {
+  if (!preset) return ""
+  return PRESET_LABELS[preset] ?? preset
+}
+
+export function shuffleLabel(mode: string | undefined): string {
+  if (!mode) return ""
+  return SHUFFLE_LABELS[mode] ?? mode
 }
 
 /** game.state.payload.legalActions：掼蛋不是数组而是动作提示对象。 */
@@ -48,6 +115,17 @@ export type GuandanAction =
   | { type: "tribute"; card: number }
   | { type: "return_tribute"; card: number }
 
+/** game.state.payload.event（掼蛋）；其余游戏为 undefined。 */
+export interface GuandanEvent {
+  type: string
+  seat?: string
+  cards?: GuandanCard[]
+  pattern?: GuandanPattern
+  fromSeat?: string
+  toSeat?: string
+  card?: GuandanCard
+}
+
 export function isWild(card: GuandanCard, levelRank: number): boolean {
   return card.suit === "H" && card.rank === levelRank
 }
@@ -60,13 +138,16 @@ export function rankStrength(rank: number, levelRank: number): number {
 }
 
 export function rankLabel(rank: number): string {
-  if (rank === 15) return "小"
-  if (rank === 16) return "大"
+  if (rank === 11) return "J"
+  if (rank === 12) return "Q"
+  if (rank === 13) return "K"
   if (rank === 14) return "A"
+  if (rank === 15) return "小王"
+  if (rank === 16) return "大王"
   return String(rank)
 }
 
-const SUIT_GLYPH: Record<GuandanCard["suit"], string> = { S: "♠", H: "♥", C: "♣", D: "♦", J: "🃏" }
+const SUIT_GLYPH: Record<GuandanCard["suit"], string> = { S: "♠", H: "♥", C: "♣", D: "♦", J: "" }
 
 export function suitGlyph(suit: GuandanCard["suit"]): string {
   return SUIT_GLYPH[suit] ?? ""
@@ -124,3 +205,18 @@ export function patternLabel(pattern: Partial<GuandanPattern> | null | undefined
   if (pattern.type === "bomb" || pattern.type === "straight_flush") return `${base}（${pattern.bombTier ?? ""}级）`
   return base
 }
+
+/** 炸弹类牌型（炸弹 / 同花顺 / 天王炸），UI 用暖色强调。 */
+export function isBombPattern(pattern: Partial<GuandanPattern> | null | undefined): boolean {
+  const t = pattern?.type
+  return t === "bomb" || t === "straight_flush" || t === "four_kings" || t === "joker_bomb"
+}
+
+/** 名次标签：头游 / 二游 / 三游 / 末游。 */
+export const FINISH_RANK_LABELS = ["头游", "二游", "三游", "末游"] as const
+
+export function finishRankLabel(orderIndex: number | null): string | null {
+  return orderIndex === null || orderIndex < 0 || orderIndex > 3 ? null : FINISH_RANK_LABELS[orderIndex]
+}
+
+export const TEAM_LABELS = ["红队", "蓝队"] as const

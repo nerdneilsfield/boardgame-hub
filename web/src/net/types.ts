@@ -30,7 +30,16 @@ export interface CreateRoomRequest {
 }
 
 export interface GuandanConfig {
+  preset?: string
   roundsMode: "upgrade" | "single"
+  startLevel?: number
+  shuffleMode?: string
+  tributeEnabled?: boolean
+  returnMaxRank?: number
+  wildcardEnabled?: boolean
+  passAMode?: string
+  mustPlayLevels?: number[]
+  firstLeadMode?: string
 }
 
 export interface GuestIdentity {
@@ -59,6 +68,8 @@ export interface Seat {
   ready: boolean
 }
 
+export type SpectatorViewMode = "team0" | "team1" | "hidden" | "all"
+
 export interface RoomStatePayload {
   id: string
   gameId: GameId
@@ -69,6 +80,10 @@ export interface RoomStatePayload {
   myRole: Role
   seats: Seat[]
   spectatorCount: number
+  /** 对局落库的 match ID，回放链接优先使用。 */
+  matchId?: string
+  /** 掼蛋观战者当前的手牌可见模式，缺省视为 team0。 */
+  spectatorView?: SpectatorViewMode
 }
 
 /** game.state.payload.clock，对齐 internal/clock.Snapshot；remainingMs 按席位 ID 索引。 */
@@ -110,6 +125,9 @@ export type ClientFrame =
   | { type: "room.pause"; roomId: string }
   | { type: "room.resume"; roomId: string }
   | { type: "seat.takeover"; roomId: string; payload: { seatId: string } }
+  | { type: "seat.claim"; roomId: string; payload: { seatId: string } }
+  | { type: "room.rematch"; roomId: string; payload: { autoStart: boolean } }
+  | { type: "spectator.view"; roomId: string; payload: { mode: SpectatorViewMode } }
   | { type: "game.action"; roomId: string; actionId: string; expectedVersion: number; payload: Record<string, unknown> }
   | { type: "game.resign"; roomId: string }
 

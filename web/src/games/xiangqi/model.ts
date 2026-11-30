@@ -16,8 +16,11 @@ export interface XiangqiView {
 
 export type XiangqiColor = "r" | "b"
 
+export type XiangqiPieceKind = "r" | "n" | "b" | "a" | "k" | "c" | "p"
+
 export interface XiangqiPiece {
-  code: string
+  /** 棋子代号（r/n/b/a/k/c/p），与 ChessBoard 的 PieceKind 同义。 */
+  kind: XiangqiPieceKind
   color: XiangqiColor
 }
 
@@ -38,7 +41,8 @@ export function xiangqiSquareName(file: number, rank: number): string {
 export function pieceAt(board: string[][], file: number, rank: number): XiangqiPiece | null {
   const ch = board[rank]?.[file] ?? ""
   if (!ch || ch === ".") return null
-  return { code: ch.toLowerCase(), color: ch === ch.toLowerCase() ? "b" : "r" }
+  const code = ch.toLowerCase() as XiangqiPieceKind
+  return { kind: code, color: ch === ch.toLowerCase() ? "b" : "r" }
 }
 
 const RED_GLYPH: Record<string, string> = { r: "車", n: "馬", b: "相", a: "仕", k: "帥", c: "炮", p: "兵" }
@@ -46,5 +50,5 @@ const BLACK_GLYPH: Record<string, string> = { r: "车", n: "马", b: "象", a: "
 
 export function pieceGlyph(piece: XiangqiPiece): string {
   const table = piece.color === "r" ? RED_GLYPH : BLACK_GLYPH
-  return table[piece.code] ?? piece.code.toUpperCase()
+  return table[piece.kind] ?? piece.kind.toUpperCase()
 }

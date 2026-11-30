@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { playSound } from "../audio/sound"
 import { Button } from "../components/Button"
 import { Clock } from "../components/Clock"
 import { GameStage } from "../components/GameStage"
+import { PrefsToolbar } from "../components/PrefsToolbar"
 import type { ChessView } from "../games/chess/ChessBoard"
 import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
+import { LearnContent } from "../learn/LearnContent"
 import { getRoom } from "../net/api"
-import type { GameResult, Role, RoomSummary, Seat } from "../net/types"
+import type { GameId, GameResult, Role, RoomSummary, Seat, SpectatorViewMode } from "../net/types"
 import { useRoom } from "../store/room"
 import { useSession } from "../store/session"
 import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
-import { PHASE_LABELS, rankLabel, type GuandanView } from "../games/guandan/model"
+import { PHASE_LABELS, rankLabel, type GuandanEvent, type GuandanView } from "../games/guandan/model"
+import { poeticBotName, poeticRoomName, poeticRoomSubtitle } from "../utils/poeticNames"
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
   waiting: "等待中",
@@ -29,6 +33,13 @@ const WS_LABELS: Record<string, string> = {
 const BOT_LEVELS = [1, 2, 3]
 const BOT_LEVEL_LABELS: Record<number, string> = { 1: "简单", 2: "普通", 3: "困难" }
 
+const SPECTATOR_VIEW_OPTIONS: { mode: SpectatorViewMode; label: string }[] = [
+  { mode: "team0", label: "红队视角 (1·3号)" },
+  { mode: "team1", label: "蓝队视角 (2·4号)" },
+  { mode: "hidden", label: "隐藏手牌" },
+  { mode: "all", label: "四家明牌" },
+]
+
 export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const guest = useSession((s) => s.guest)
   const ready = useSession((s) => s.ready)
@@ -41,21 +52,28 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const disconnect = useRoom((s) => s.disconnect)
   const setReady = useRoom((s) => s.setReady)
   const setSeat = useRoom((s) => s.setSeat)
+  const claimSeat = useRoom((s) => s.claimSeat)
   const start = useRoom((s) => s.start)
   const pause = useRoom((s) => s.pause)
   const resume = useRoom((s) => s.resume)
   const takeover = useRoom((s) => s.takeover)
+  const rematch = useRoom((s) => s.rematch)
+  const setSpectatorView = useRoom((s) => s.setSpectatorView)
   const resign = useRoom((s) => s.resign)
   const submitAction = useRoom((s) => s.submitAction)
+  const clearError = useRoom((s) => s.clearError)
 
-  const [summary, setSummary] = useState<RoomSummary | null>(null)
+  const [learnOpen, setLearnOpen] = useState(false)
+  const [summaryGameId, setSummaryGameId] = useState<GameId | undefined>(undefined)
 
   useEffect(() => {
     if (!ready) void init()
   }, [ready, init])
 
   useEffect(() => {
-    getRoom(roomId).then(setSummary).catch(() => setSummary(null))
+    getRoom(roomId)
+      .then((r) => setSummaryGameId(r.gameId))
+      .catch(() => setSummaryGameId(undefined))
   }, [roomId])
 
   useEffect(() => {
@@ -64,11 +82,22 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
     return () => disconnect()
   }, [roomId, role, guest, connect, disconnect])
 
+  // Esc 关闭规则教程抽屉；不触碰 WebSocket。
+  useEffect(() => {
+    if (!learnOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLearnOpen(false)
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [learnOpen])
+
   const isHost = !!guest && !!room && room.hostId === guest.userId
   const mySeat: Seat | undefined = room?.seats.find((s) => s.seatId === room.mySeatId)
   const isPlaying = room?.status === "playing"
-  const finished = game?.result?.finished === true
-  const canControl = isHost && !!room && room.status !== "finished" && room.status !== "aborted"
+  const isOver = room?.status === "finished" || room?.status === "aborted"
+  const finished = game?.result?.finished === true || isOver
+  const canControl = isHost && !!room && !isOver
   const iAmActive = !!game && !!room && game.activePlayers.includes(room.mySeatId)
   const mySeatId = room?.mySeatId ?? ""
   const myUserId = guest?.userId ?? ""
@@ -92,6 +121,87 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const canMove = !!room && !!game && room.myRole === "player" && iAmActive && !room.paused && !finished
   // 接管仅限观战且未占座者：已占座玩家（含房主）点接管会被后端 403。
   const canTakeover = !!room && room.myRole === "spectator" && !room.seats.some((s) => s.userId === myUserId)
+  // 正在行棋的 Bot 席位（用于“思考中…”提示）。
+  const thinkingSeats = useMemo(
+    () => (room && game && isPlaying && !room.paused && !finished ? game.activePlayers.filter((id) => room.seats.find((s) => s.seatId === id)?.type === "bot") : []),
+    [room, game, isPlaying, finished],
+  )
+
+  // ---- 音效引擎：以 ref 去重，首帧快照与重连绝不误触发 ----
+  const soundRef = useRef<{ matchKey: string; version: number; finished: boolean; myActive: boolean; status: string; boardPieces: number } | null>(null)
+  useEffect(() => {
+    if (!room || !game) return
+    const matchKey = `${room.id}:${room.matchId ?? ""}`
+    const version = game.version
+    const myActive = !!game.activePlayers.includes(mySeatId) && room.myRole === "player"
+    const pieceCount = (() => {
+      if (room.gameId === "chess") {
+        const v = game.view as ChessView
+        return (v.fen?.split(" ")[0] ?? "").replace(/[^a-zA-Z]/g, "").length
+      }
+      if (room.gameId === "xiangqi") {
+        const v = game.view as XiangqiView
+        let n = 0
+        for (const row of v.board ?? []) for (const cell of row) if (cell && cell !== ".") n += 1
+        return n
+      }
+      return 0
+    })()
+    const prev = soundRef.current
+
+    if (!prev || prev.matchKey !== matchKey) {
+      // 首帧 / 换对局 / 重连：只记录基线，不发声。
+      soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount }
+      return
+    }
+
+    // 开局：从非 playing 进入 playing（新局 version 1），或 rematch 后重新开局。
+    if (room.status === "playing" && prev.status !== "playing" && !game.result.finished) {
+      playSound("game_start")
+    } else if (version > prev.version && version === 1 && !game.result.finished) {
+      playSound("game_start")
+    } else if (!prev.finished && game.result.finished) {
+      const winners = game.result.winners
+      if (winners.length === 0) playSound("game_draw")
+      else if (mySeatId && winners.includes(mySeatId)) playSound("game_win")
+      else playSound("game_lose")
+    } else if (version > prev.version) {
+      // 走子 / 出牌音效
+      if (room.gameId === "chess") {
+        const v = game.view as ChessView
+        if (v.inCheck) playSound("chess_check")
+        else if (pieceCount < prev.boardPieces) playSound("chess_capture")
+        else playSound("chess_move")
+      } else if (room.gameId === "xiangqi") {
+        const v = game.view as XiangqiView
+        if (v.inCheck) playSound("xiangqi_check")
+        else if (pieceCount < prev.boardPieces) playSound("xiangqi_capture")
+        else playSound("xiangqi_move")
+      } else if (room.gameId === "guandan") {
+        const ev = game.event as GuandanEvent | null
+        if (ev && typeof ev === "object" && typeof ev.type === "string") {
+          if (ev.type === "play") {
+            if ((ev.pattern?.bombTier ?? 0) > 0) playSound("card_bomb")
+            else playSound("card_play", { count: ev.cards?.length ?? 1 })
+          } else if (ev.type === "pass") {
+            playSound("card_pass")
+          } else if (ev.type === "tribute" || ev.type === "return_tribute") {
+            playSound("card_play", { count: 1 })
+          }
+        }
+      }
+    } else if (!prev.myActive && myActive && !game.result.finished && room.status === "playing") {
+      // 轮到我：轻提示（与走子音效不在同一帧）
+      playSound("turn_notify")
+    }
+
+    soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount }
+  }, [room, game, mySeatId])
+  const opponentThinking = !!twoSeat && !!room && thinkingSeats.some((id) => id !== mySeatId)
+  // 观战掼蛋：是否允许“四家明牌”。
+  const allSeatsAreBots = !!room && room.seats.every((s) => s.type === "bot")
+  const showSpectatorSwitcher = !!room && room.gameId === "guandan" && room.myRole === "spectator" && isPlaying
+  const activeSpectatorView: SpectatorViewMode = room?.spectatorView ?? "team0"
 
   const copyLink = async () => {
     const url = `${window.location.origin}/rooms/${roomId}`
@@ -112,11 +222,20 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         legalActions={game.legalActions}
         mySeatId={mySeatId}
         canMove={canMove}
-        seatNames={Object.fromEntries(room.seats.map((s) => [s.seatId, s.nickname]))}
+        seatNames={Object.fromEntries(room.seats.map((s) => [s.seatId, s.type === "bot" ? poeticBotName(roomId, s.index) : s.nickname]))}
+        seatsMeta={room.seats.map((s) => ({
+          seatId: s.seatId,
+          nickname: s.type === "bot" ? poeticBotName(roomId, s.index) : s.nickname,
+          type: s.type,
+          online: s.online,
+          botLevel: s.botLevel,
+        }))}
+        spectatorView={room.spectatorView}
+        thinkingSeats={thinkingSeats}
         onSubmit={(payload) => void submitAction(payload)}
       />
     )
-  }, [room, game, mySeatId, canMove, submitAction])
+  }, [room, game, mySeatId, canMove, thinkingSeats, submitAction])
 
   const gameClock = game?.clock ?? null
   const turnLabel = twoSeat ? twoSeat.sideLabel(twoSeat.turnSeat) : ""
@@ -124,42 +243,65 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const moveNumber = twoSeat ? Math.floor(twoSeat.moves / 2) + 1 : 0
   const guandanStatus = guandanInfo ? `第 ${guandanInfo.round} 副 · 打 ${rankLabel(guandanInfo.levelRank)} · ${PHASE_LABELS[guandanInfo.phase] ?? guandanInfo.phase}` : ""
 
+  const replayPath = `/replay/${room?.matchId || room?.id || roomId}`
+  const anySeatEmpty = !!room && room.seats.some((s) => s.type === "human" && !s.userId)
+  const showRematch = isOver && !!room
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6">
-      <header className="mb-4 flex flex-wrap items-center gap-3">
+    <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+      <header className="mb-5 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-900/15 bg-gradient-to-r from-[#fffdf7] via-white to-[#fdf6e8] px-4 py-3 shadow-[0_2px_10px_rgba(120,72,24,0.08)] ring-1 ring-white/70">
         <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
           ← 返回大厅
         </Button>
-        <h1 className="text-lg font-semibold text-gray-900">
-          房间 <span className="font-mono">{roomId}</span>
+        <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-lg font-semibold text-gray-900" data-testid="room-title">
+          <span className="bg-gradient-to-r from-amber-900 to-stone-700 bg-clip-text text-transparent">{poeticRoomName(roomId)}</span>
+          <span className="text-[11px] font-normal tracking-widest text-amber-800/60">{poeticRoomSubtitle(roomId)}</span>
+          <span className="font-mono text-[11px] font-normal text-gray-400" title="房间号">{roomId}</span>
         </h1>
-        {summary && (
-          <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{GAME_LABELS[summary.gameId] ?? summary.gameId}</span>
+        {room && (
+          <span className="rounded-full bg-gradient-to-r from-amber-100 to-amber-200/70 px-2.5 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300/60">{GAME_LABELS[room.gameId] ?? room.gameId}</span>
         )}
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${
-            status === "open" ? "bg-green-100 text-green-800" : status === "closed" || status === "idle" ? "bg-gray-100 text-gray-600" : "bg-yellow-100 text-yellow-800"
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ring-1 ${
+            status === "open"
+              ? "bg-emerald-50 text-emerald-800 ring-emerald-300/70"
+              : status === "closed" || status === "idle"
+                ? "bg-gray-100 text-gray-600 ring-gray-200"
+                : "bg-amber-50 text-amber-800 ring-amber-300/70"
           }`}
         >
           <span
             className={`h-2 w-2 rounded-full ${
-              status === "open" ? "bg-green-500" : status === "reconnecting" || status === "connecting" ? "bg-yellow-500" : "bg-gray-400"
+              status === "open" ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]" : status === "reconnecting" || status === "connecting" ? "animate-pulse bg-amber-500" : "bg-gray-400"
             }`}
           />
           {WS_LABELS[status] ?? status}
         </span>
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-sm text-gray-500">{room ? STATUS_LABELS[room.status] : ""}</span>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${isPlaying ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300" : isOver ? "bg-slate-100 text-slate-700" : "bg-blue-50 text-blue-800"}`}>
+            {room ? STATUS_LABELS[room.status] : ""}
+          </span>
+          {room && (
+            <Button size="sm" variant="secondary" onClick={() => setLearnOpen(true)}>
+              📖 规则教程
+            </Button>
+          )}
           <Button size="sm" variant="secondary" onClick={() => void copyLink()}>
-            复制分享链接
+            🔗 复制分享链接
           </Button>
+          <PrefsToolbar gameId={room?.gameId ?? summaryGameId} />
         </div>
       </header>
 
       {lastError && (
-        <div className="mb-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
-          {lastError.message}
-          <span className="ml-2 text-xs text-red-500">{lastError.code}</span>
+        <div className="mb-3 flex items-start justify-between gap-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+          <div>
+            {lastError.message}
+            <span className="ml-2 text-xs text-red-500">{lastError.code}</span>
+          </div>
+          <button type="button" onClick={clearError} className="text-xs text-red-500 hover:text-red-700" aria-label="关闭错误提示">
+            关闭
+          </button>
         </div>
       )}
 
@@ -169,23 +311,70 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div>
-          {finished && game && room && (
-            <div className="mb-4 rounded-lg bg-gray-900 px-4 py-3 text-white">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-lg font-semibold">{resultTitle(game.result, room)}</div>
-                  <div className="text-sm text-gray-300">{gameOverReason(game.result.reason, room.gameId)}</div>
-                </div>
-                <Button size="sm" variant="secondary" onClick={() => navigate(`/replay/${room.id}`)}>
-                  查看回放
-                </Button>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0">
+          {showRematch && game && room && (
+            <div
+              className={`relative mb-4 overflow-hidden rounded-2xl px-5 py-4 text-white shadow-xl ring-1 ${
+                mySeatId && game.result.winners.includes(mySeatId)
+                  ? "bg-gradient-to-br from-amber-500 via-yellow-600 to-amber-800 ring-amber-300/60"
+                  : game.result.winners.length === 0
+                    ? "bg-gradient-to-br from-slate-600 via-slate-700 to-slate-900 ring-slate-400/40"
+                    : "bg-gradient-to-br from-slate-700 via-slate-800 to-slate-950 ring-slate-500/40"
+              }`}
+            >
+              <div className="pointer-events-none absolute -right-6 -top-6 text-7xl opacity-20 select-none" aria-hidden>
+                {mySeatId && game.result.winners.includes(mySeatId) ? "🏆" : game.result.winners.length === 0 ? "🤝" : "🏅"}
               </div>
+              <div className="relative flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-xl font-bold tracking-wide drop-shadow">
+                    {mySeatId && game.result.winners.includes(mySeatId) && <span aria-hidden>🏆</span>}
+                    {resultTitle(game.result, room, roomId)}
+                  </div>
+                  <div className="text-sm text-white/85">{gameOverReason(game.result.reason, room.gameId)}</div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => navigate(replayPath)}>
+                    查看回放
+                  </Button>
+                  {isHost && (
+                    <>
+                      <Button size="sm" onClick={() => rematch(true)} disabled={anySeatEmpty}>
+                        再来一局
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => rematch(false)}>
+                        重新选座
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {!isHost && <div className="mt-2 text-xs text-gray-400">等待房主开启下一局</div>}
+              {isHost && anySeatEmpty && <div className="mt-2 text-xs text-gray-400">有空席时无法直接再来一局，可先“重新选座”补齐。</div>}
             </div>
           )}
           {room?.paused && (
             <div className="mb-4 rounded-lg bg-yellow-100 px-4 py-2 text-sm text-yellow-900">对局已暂停</div>
+          )}
+          {showSpectatorSwitcher && (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap rounded-lg border border-gray-200 bg-white p-1 text-xs shadow-sm">
+                {SPECTATOR_VIEW_OPTIONS.filter((o) => o.mode !== "all" || allSeatsAreBots).map((o) => (
+                  <button
+                    key={o.mode}
+                    type="button"
+                    onClick={() => setSpectatorView(o.mode)}
+                    aria-pressed={activeSpectatorView === o.mode}
+                    className={`rounded-md px-3 py-1.5 transition-colors ${
+                      activeSpectatorView === o.mode ? "bg-emerald-700 text-white shadow" : "text-gray-700 hover:bg-gray-100"
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {board}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
@@ -209,16 +398,15 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
             {!finished && twoSeat && moveNumber > 0 && (
               <span className="text-xs text-gray-500">
                 第 {moveNumber} 回合 · {turnLabel}行棋
+                {opponentThinking && <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">对方思考中…</span>}
               </span>
             )}
-            {!finished && guandanStatus && (
-              <span className="text-xs text-gray-500">{guandanStatus}</span>
-            )}
+            {!finished && guandanStatus && <span className="text-xs text-gray-500">{guandanStatus}</span>}
           </div>
         </div>
 
         <aside className="space-y-4">
-          <section className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+          <section className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60">
             <h2 className="mb-3 text-sm font-semibold text-gray-900">席位</h2>
             {room ? (
               <ul className="space-y-2">
@@ -226,12 +414,16 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                   <SeatRow
                     key={seat.seatId}
                     seat={seat}
+                    roomId={roomId}
                     gameId={room.gameId}
-                    gameStarted={isPlaying}
+                    roomStatus={room.status}
+                    thinking={thinkingSeats.includes(seat.seatId)}
                     canControl={canControl}
                     canTakeover={canTakeover}
                     myUserId={myUserId}
+                    mySeatId={mySeatId}
                     onSetSeat={setSeat}
+                    onClaim={claimSeat}
                     onTakeover={takeover}
                   />
                 ))}
@@ -239,103 +431,99 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
             ) : (
               <p className="text-sm text-gray-500">加载中…</p>
             )}
-            {room && room.spectatorCount > 0 && (
-              <p className="mt-3 text-xs text-gray-500">观战 {room.spectatorCount} 人</p>
-            )}
+            {room && room.spectatorCount > 0 && <p className="mt-3 text-xs text-gray-500">观战 {room.spectatorCount} 人</p>}
           </section>
 
-          {room && room.myRole === "player" && (
-            <section className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-              <h2 className="mb-3 text-sm font-semibold text-gray-900">操作</h2>
-              <div className="flex flex-wrap gap-2">
-                {room.status === "waiting" && (
-                  <Button
-                    onClick={() => setReady(!mySeat?.ready)}
-                    disabled={!mySeat || mySeat.type === "bot"}
-                  >
-                    {mySeat?.ready ? "取消准备" : "准备"}
-                  </Button>
-                )}
-                {isHost && room.status === "waiting" && (
-                  <Button onClick={start} disabled={!allReady(room)}>
-                    开始对局
-                  </Button>
-                )}
-                {isHost && isPlaying && (
-                  <>
-                    <Button variant="secondary" onClick={pause} disabled={room.paused}>
-                      暂停
+          <section className="rounded-xl border border-amber-900/10 bg-gradient-to-b from-white to-[#fdfaf3] p-4 shadow-[0_2px_12px_rgba(120,72,24,0.06)] ring-1 ring-white/60">
+            <h2 className="mb-3 text-sm font-semibold text-gray-900">操作</h2>
+            {room && room.status === "waiting" && (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {room.myRole === "player" && mySeat?.type !== "bot" && (
+                    <Button variant={mySeat?.ready ? "secondary" : "primary"} onClick={() => setReady(!mySeat?.ready)} disabled={!mySeat}>
+                      {mySeat?.ready ? "取消准备" : "准备"}
                     </Button>
-                    <Button variant="secondary" onClick={resume} disabled={!room.paused}>
-                      继续
+                  )}
+                  {isHost && (
+                    <Button onClick={start} disabled={!canStart(room, myUserId)}>
+                      开始对局
+                    </Button>
+                  )}
+                </div>
+                {!isHost && room.myRole === "player" && <p className="mt-2 text-xs text-gray-500">准备后等待房主开始对局</p>}
+                {!isHost && room.myRole === "spectator" && <p className="mt-2 text-xs text-gray-500">点击席位上的“入座”即可加入；或等待房主开始</p>}
+                {isHost && mySeat && !mySeat.ready && !canStart(room, myUserId) && <p className="mt-2 text-xs text-gray-500">其他玩家准备后即可开始</p>}
+                {isHost && canStart(room, myUserId) && <p className="mt-2 text-xs text-gray-500">所有席位已就绪，可直接开始</p>}
+              </>
+            )}
+            {room && isPlaying && (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {isHost && (
+                    <>
+                      <Button variant="secondary" onClick={pause} disabled={room.paused}>
+                        暂停
+                      </Button>
+                      <Button variant="secondary" onClick={resume} disabled={!room.paused}>
+                        继续
+                      </Button>
+                    </>
+                  )}
+                  {room.myRole === "player" && !finished && (
+                    <Button variant="danger" onClick={resign}>
+                      投降
+                    </Button>
+                  )}
+                </div>
+                {!isHost && room.myRole === "spectator" && <p className="mt-2 text-xs text-gray-500">你正在观战</p>}
+              </>
+            )}
+            {room && isOver && (
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={() => navigate(replayPath)}>
+                  查看回放
+                </Button>
+                {isHost && (
+                  <>
+                    <Button onClick={() => rematch(true)} disabled={anySeatEmpty}>
+                      再来一局
+                    </Button>
+                    <Button variant="secondary" onClick={() => rematch(false)}>
+                      重新选座
                     </Button>
                   </>
                 )}
-                {isPlaying && !finished && room.myRole === "player" && (
-                  <Button variant="danger" onClick={resign}>
-                    投降
-                  </Button>
-                )}
               </div>
-              {room.status === "waiting" && !isHost && (
-                <p className="mt-2 text-xs text-gray-500">等待房主开始对局</p>
-              )}
-            </section>
-          )}
-
-          {room && room.myRole === "spectator" && (
-            <section className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-600 shadow-sm">
-              <h2 className="mb-3 text-sm font-semibold text-gray-900">操作</h2>
-              <p>你正在观战。</p>
-              {isHost && room.status === "waiting" && (
-                <>
-                  <div className="mt-2">
-                    <Button onClick={start} disabled={!allReady(room)}>
-                      开始对局
-                    </Button>
-                  </div>
-                  <p className="mt-2 text-xs text-gray-500">房主可将全部席位设为 Bot 后开始 AI 自我对战。</p>
-                </>
-              )}
-              {isHost && isPlaying && (
-                <div className="mt-2 flex gap-2">
-                  <Button variant="secondary" onClick={pause} disabled={room.paused}>
-                    暂停
-                  </Button>
-                  <Button variant="secondary" onClick={resume} disabled={!room.paused}>
-                    继续
-                  </Button>
-                </div>
-              )}
-            </section>
-          )}
+            )}
+          </section>
         </aside>
       </div>
+
+      {learnOpen && room && (
+        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="规则教程">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setLearnOpen(false)} />
+          <div className="animate-modal-in relative flex h-full w-full max-w-[560px] flex-col overflow-hidden bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-200 px-5 py-3">
+              <h2 className="text-base font-semibold text-gray-900">{GAME_LABELS[room.gameId] ?? room.gameId} · 规则教程</h2>
+              <Button size="sm" variant="ghost" onClick={() => setLearnOpen(false)}>
+                关闭
+              </Button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 py-4">
+              <LearnContent gameId={room.gameId} compact />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
-function allReady(room: { seats: Seat[] }): boolean {
-  return room.seats.every((s) => s.type === "bot" || s.ready)
-}
-
-function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string; gameId: string } | null): string {
-  if (result.winners.length === 0) return room?.gameId === "guandan" ? "对局结束" : "和棋"
-  if (room && result.winners.includes(room.mySeatId)) return "你赢了"
-  const names = result.winners.map((id) => room?.seats.find((s) => s.seatId === id)?.nickname || id)
-  return `${names.join("、")} 获胜`
-}
-
-interface SeatRowProps {
-  seat: Seat
-  gameId: string
-  gameStarted: boolean
-  canControl: boolean
-  /** 观战且未占座者可接管 Bot 席（已占座者后端会拒绝）。 */
-  canTakeover: boolean
-  myUserId: string
-  onSetSeat: (seatId: string, type: "human" | "bot", botLevel: number) => void
-  onTakeover: (seatId: string) => void
+/** 开局条件：所有席位已被占据（Bot 或有人），且除我之外的人类都已准备。 */
+function canStart(room: { seats: Seat[] }, myUserId: string): boolean {
+  const occupied = room.seats.every((s) => s.type === "bot" || !!s.userId)
+  const othersReady = room.seats.every((s) => s.type === "bot" || !s.userId || s.userId === myUserId || s.ready)
+  return occupied && othersReady
 }
 
 function seatLabel(gameId: string, index: number): string {
@@ -345,25 +533,80 @@ function seatLabel(gameId: string, index: number): string {
   return `席位 ${index + 1}`
 }
 
-function SeatRow({ seat, gameId, gameStarted, canControl, canTakeover, myUserId, onSetSeat, onTakeover }: SeatRowProps) {
+function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string; gameId: string } | null, roomId: string): string {
+  if (result.winners.length === 0) return room?.gameId === "guandan" ? "对局结束" : "和棋"
+  if (room && result.winners.includes(room.mySeatId)) return "你赢了"
+  const names = result.winners.map((id) => {
+    const seat = room?.seats.find((s) => s.seatId === id)
+    if (!seat) return id
+    if (seat.type === "bot") return `${poeticBotName(roomId, seat.index)}（${seatLabel(room!.gameId, seat.index)} Bot）`
+    return seat.nickname || seatLabel(room!.gameId, seat.index)
+  })
+  return `${names.join("、")} 获胜`
+}
+
+interface SeatRowProps {
+  seat: Seat
+  roomId: string
+  gameId: string
+  roomStatus: RoomSummary["status"]
+  thinking: boolean
+  canControl: boolean
+  /** 观战且未占座者可接管 Bot 席（已占座者后端会拒绝）。 */
+  canTakeover: boolean
+  myUserId: string
+  mySeatId: string
+  onSetSeat: (seatId: string, type: "human" | "bot", botLevel: number) => void
+  onClaim: (seatId: string) => void
+  onTakeover: (seatId: string) => void
+}
+
+function SeatRow({ seat, roomId, gameId, roomStatus, thinking, canControl, canTakeover, myUserId, mySeatId, onSetSeat, onClaim, onTakeover }: SeatRowProps) {
   const isMine = seat.type === "human" && seat.userId === myUserId
   const colorLabel = seatLabel(gameId, seat.index)
+  const botTitle = seat.type === "bot" ? poeticBotName(roomId, seat.index) : ""
+  const waiting = roomStatus === "waiting"
+  const gameStarted = roomStatus === "playing"
+  const isEmptyHuman = seat.type === "human" && !seat.userId
+  const iHoldAnotherSeat = !!mySeatId && mySeatId !== seat.seatId
   return (
-    <li className={`rounded-md border p-3 ${isMine ? "border-blue-400 bg-blue-50" : "border-gray-200"}`}>
-      <div className="flex items-center justify-between gap-2">
+    <li className={`rounded-lg border p-3 shadow-sm transition-shadow hover:shadow-md ${isMine ? "border-amber-400 bg-gradient-to-b from-amber-50 to-amber-100/60 ring-1 ring-amber-300/60" : "border-gray-200 bg-white"}`}>
+      <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate text-sm font-medium text-gray-900">
             {colorLabel}
-            <span className="ml-2 text-gray-600">{seat.type === "bot" ? `Bot（${BOT_LEVEL_LABELS[seat.botLevel] ?? seat.botLevel}）` : seat.nickname || seat.userId || "空位"}</span>
+            {seat.type === "bot" ? (
+              <>
+                <span className="ml-2 text-stone-700" data-testid={`bot-name-${seat.seatId}`}>{botTitle}</span>
+                <span className="ml-1.5 rounded bg-stone-200/80 px-1.5 py-px text-[10px] font-normal text-stone-600">Bot·{BOT_LEVEL_LABELS[seat.botLevel] ?? seat.botLevel}</span>
+              </>
+            ) : (
+              <span className="ml-2 text-gray-600">{seat.nickname || seat.userId || "空位"}</span>
+            )}
           </div>
-          <div className="mt-0.5 flex gap-2 text-xs text-gray-500">
-            {seat.type === "human" && <span>{seat.online ? "在线" : "离线"}</span>}
+          <div className="mt-0.5 flex flex-wrap gap-2 text-xs text-gray-500">
+            {seat.type === "human" && !!seat.userId && <span>{seat.online ? "在线" : "离线"}</span>}
             {seat.ready && <span className="text-green-700">已准备</span>}
             {isMine && <span className="text-blue-700">我</span>}
+            {thinking && (
+              <span className="inline-flex animate-pulse rounded-full bg-amber-300 px-2 py-0.5 font-medium text-amber-950">思考中…</span>
+            )}
           </div>
         </div>
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          {waiting && isEmptyHuman && (
+            <Button size="sm" onClick={() => onClaim(seat.seatId)}>
+              {iHoldAnotherSeat ? "换到此位" : "入座"}
+            </Button>
+          )}
+          {waiting && isMine && (
+            <Button size="sm" variant="ghost" onClick={() => onClaim("")}>
+              离座观战
+            </Button>
+          )}
+        </div>
       </div>
-      {canControl && !gameStarted && (
+      {canControl && waiting && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
           <select
             value={seat.type}
