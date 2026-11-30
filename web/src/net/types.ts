@@ -1,6 +1,6 @@
 // 前后端共享契约（与 internal/protocol/messages.go 对齐）。
 
-export type GameId = "chess" | "xiangqi" | "guandan"
+export type GameId = "chess" | "xiangqi" | "guandan" | "doudizhu" | "texas_holdem"
 
 export type RoomStatus = "waiting" | "playing" | "finished" | "aborted"
 
@@ -24,8 +24,8 @@ export interface TimeControl {
 
 export interface CreateRoomRequest {
   gameId: GameId
-  /** 游戏私有配置：掼蛋为 { roundsMode: "upgrade" | "single" }。 */
-  config?: GuandanConfig
+  /** 游戏私有配置：掼蛋 GuandanConfig、斗地主 DoudizhuConfig、德州 HoldemConfig。 */
+  config?: GuandanConfig | DoudizhuConfig | HoldemConfig
   timeControl?: TimeControl | null
 }
 
@@ -40,6 +40,18 @@ export interface GuandanConfig {
   passAMode?: string
   mustPlayLevels?: number[]
   firstLeadMode?: string
+}
+
+export interface DoudizhuConfig {
+  shuffleMode?: "standard" | "no_shuffle"
+  firstBidMode?: "random" | "seat0"
+}
+
+export interface HoldemConfig {
+  startingStack?: number
+  smallBlind?: number
+  bigBlind?: number
+  blindEscalation?: boolean
 }
 
 export interface GuestIdentity {
@@ -68,7 +80,8 @@ export interface Seat {
   ready: boolean
 }
 
-export type SpectatorViewMode = "team0" | "team1" | "hidden" | "all"
+/** 掼蛋 team0/team1；斗地主 landlord/peasants；通用 hidden / all。 */
+export type SpectatorViewMode = "team0" | "team1" | "landlord" | "peasants" | "hidden" | "all"
 
 export interface RoomStatePayload {
   id: string
@@ -82,8 +95,33 @@ export interface RoomStatePayload {
   spectatorCount: number
   /** 对局落库的 match ID，回放链接优先使用。 */
   matchId?: string
-  /** 掼蛋观战者当前的手牌可见模式，缺省视为 team0。 */
+  /** 观战者当前的手牌可见模式；掼蛋缺省视为 team0，其余缺省视为 hidden。 */
   spectatorView?: SpectatorViewMode
+  /** 开局所需最少占座数（德州 2 人即可开局）；缺省等于 seats.length。 */
+  minPlayers?: number
+  maxPlayers?: number
+}
+
+/** 引擎单行提示（与 internal/bot.HintLine 对齐）。 */
+export interface EngineHintLine {
+  /** 引擎建议的动作，形状与各游戏 game.action payload 一致。 */
+  action: Record<string, unknown>
+  uci?: string
+  /** 对方最强的应手（UCI），用于画对策箭头。 */
+  ponder?: string
+  pv?: string[]
+  scoreCp?: number
+  mateIn?: number
+  label?: string
+  reason?: string
+}
+
+/** game.hint.payload；version 与对应 game.state.version 一致。 */
+export interface EngineHintPayload {
+  version: number
+  engine: string
+  depth?: number
+  lines: EngineHintLine[]
 }
 
 /** game.state.payload.clock，对齐 internal/clock.Snapshot；remainingMs 按席位 ID 索引。 */
@@ -130,12 +168,16 @@ export type ClientFrame =
   | { type: "spectator.view"; roomId: string; payload: { mode: SpectatorViewMode } }
   | { type: "game.action"; roomId: string; actionId: string; expectedVersion: number; payload: Record<string, unknown> }
   | { type: "game.resign"; roomId: string }
+  /** 仅行棋方可用；服务端把分析结果单播给请求者。 */
+  | { type: "game.hint"; roomId: string; expectedVersion: number }
 
 export type ServerFrame =
   | { type: "room.state"; roomId: string; payload: RoomStatePayload }
   | { type: "game.state"; roomId: string; payload: GameStatePayload }
   | { type: "action.ack"; roomId: string; actionId: string; currentVersion: number }
   | { type: "error"; roomId: string; actionId: string; currentVersion: number; code: string; message: string }
+  /** 单播：只有请求 game.hint 的行棋玩家会收到。 */
+  | { type: "game.hint"; roomId: string; payload: EngineHintPayload }
 
 // ---- 历史对局 / 回放 ----
 

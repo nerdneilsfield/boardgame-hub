@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { analyzeChessTactics } from "../../assist/chessTactics"
 import { useAssist } from "../../store/assist"
 import { CHESS_THEMES, usePrefs } from "../../store/prefs"
+import type { EngineHintLine, EngineHintPayload } from "../../net/types"
 import { Piece, type PieceColor, type PieceKind } from "./Piece"
 
 export interface ChessView {
@@ -22,11 +23,22 @@ interface ChessBoardProps {
   mySeatId: string
   canMove: boolean
   onSubmit: (uci: string) => void
+  /** 服务端引擎 MultiPV 分析；缺省或关闭战辅时为 null。 */
+  engineHint?: EngineHintPayload | null
+  hintLoading?: boolean
 }
 
 const SIZE = 8
 const CELL = 12.5
 const PROMO: PieceKind[] = ["q", "r", "b", "n"]
+
+/** 把引擎评分整理成一句短文案。 */
+export function hintScoreText(line: EngineHintLine): string {
+  if (line.reason) return line.reason
+  if (typeof line.mateIn === "number") return line.mateIn > 0 ? `${line.mateIn}步将杀!` : `防${-line.mateIn}步被杀`
+  if (typeof line.scoreCp === "number") return `${line.scoreCp >= 0 ? "+" : ""}${(line.scoreCp / 100).toFixed(2)}`
+  return ""
+}
 
 interface Square {
   file: number
@@ -79,7 +91,7 @@ function pieceCount(fen: string): number {
   return (fen.split(" ")[0] ?? "").replace(/[^a-zA-Z]/g, "").length
 }
 
-export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: ChessBoardProps) {
+export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit, engineHint = null, hintLoading = false }: ChessBoardProps) {
   const themeKey = usePrefs((s) => s.chessBoardTheme)
   const theme = CHESS_THEMES[themeKey] ?? CHESS_THEMES.wood
   const assistEnabled = useAssist((s) => s.enabled)
@@ -91,12 +103,43 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
   const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string } | null>(null)
   const [inspectEnemy, setInspectEnemy] = useState<string | null>(null)
   const [showFireNet, setShowFireNet] = useState(false)
+  // 耳语条里当前关注的引擎线路；悬停/点击切换箭头。
+  const [hoveredLineIdx, setHoveredLineIdx] = useState(0)
   const board = parseFen(view.fen)
   // 可移动的己方棋子：用于悬停提示。
   const movableFrom = new Set<string>()
   if (canMove) {
     for (const uci of legal) movableFrom.add(uci.slice(0, 2))
   }
+
+  // ---- 服务端引擎线路：只接受合法的 4 字符 UCI，优先于本地推荐 ----
+  const engineLines = useMemo(() => {
+    if (!assistEnabled || !canMove || !engineHint?.lines?.length) return []
+    const seen = new Set<string>()
+    return engineHint.lines
+      .map((line) => {
+        const raw = line.uci ?? (typeof line.action?.uci === "string" ? line.action.uci : "")
+        const from = parseSquare(raw.slice(0, 2))
+        const to = parseSquare(raw.slice(2, 4))
+        return { line, uci: raw, from, to }
+      })
+      .filter((entry) => {
+        if (!entry.from || !entry.to || seen.has(entry.uci)) return false
+        seen.add(entry.uci)
+        return legal.length === 0 || legal.includes(entry.uci)
+      })
+      .slice(0, 3)
+  }, [assistEnabled, canMove, engineHint, legal])
+  const activeLineIdx = engineLines.length > 0 ? Math.min(hoveredLineIdx, engineLines.length - 1) : 0
+  const activeLine = engineLines[activeLineIdx]
+  // 对策：对方最强的应手（虚线箭头）。
+  const ponderMove = useMemo(() => {
+    const ponder = activeLine?.line.ponder
+    if (!ponder || ponder.length < 4) return null
+    const from = parseSquare(ponder.slice(0, 2))
+    const to = parseSquare(ponder.slice(2, 4))
+    return from && to ? { from, to } : null
+  }, [activeLine])
 
   // ---- 落子动效：首帧 / 重连只建基线，绝不重放旧动画 ----
   const animRef = useRef<{ moves: number; pieces: number; inCheck: boolean } | null>(null)
@@ -260,6 +303,9 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
           <marker id="assist-arrow-head-2" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399" opacity="0.6" />
           </marker>
+          <marker id="assist-ponder-head" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#f97316" />
+          </marker>
         </defs>
         {Array.from({ length: SIZE }, (_, row) =>
           Array.from({ length: SIZE }, (_, col) => {
@@ -394,8 +440,52 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
           )
         })()}
 
-        {/* 战术推荐箭头 */}
-        {analysis && canMove && analysis.recommendations.slice(0, 2).map((rec, i) => {
+        {/* 战术推荐箭头：有引擎线路时画 MultiPV 主/次箭头 + 对策虚线，否则退回本地分析 */}
+        {assistEnabled && canMove && engineLines.length > 0 && (
+          <g className="pointer-events-none">
+            {engineLines.map((entry, i) => {
+              const a = centerOf(entry.from!.file, entry.from!.rank)
+              const b = centerOf(entry.to!.file, entry.to!.rank)
+              const primary = i === activeLineIdx
+              return (
+                <line
+                  key={`engine-${i}-${entry.uci}`}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={primary ? "#10b981" : "#34d399"}
+                  strokeWidth={primary ? 1.8 : 1.1}
+                  strokeOpacity={primary ? 0.9 : 0.4}
+                  strokeLinecap="round"
+                  markerEnd={`url(#${primary ? "assist-arrow-head" : "assist-arrow-head-2"})`}
+                  data-assist="arrow"
+                  data-assist-primary={primary ? "true" : "false"}
+                />
+              )
+            })}
+            {ponderMove && (() => {
+              const a = centerOf(ponderMove.from.file, ponderMove.from.rank)
+              const b = centerOf(ponderMove.to.file, ponderMove.to.rank)
+              return (
+                <line
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke="#f97316"
+                  strokeWidth={1.3}
+                  strokeOpacity={0.85}
+                  strokeDasharray="2 1.5"
+                  strokeLinecap="round"
+                  markerEnd="url(#assist-ponder-head)"
+                  data-assist="ponder-arrow"
+                />
+              )
+            })()}
+          </g>
+        )}
+        {assistEnabled && canMove && engineLines.length === 0 && analysis && analysis.recommendations.slice(0, 2).map((rec, i) => {
           const from = parseSquare(rec.from)
           const to = parseSquare(rec.to)
           if (!from || !to) return null
@@ -430,9 +520,34 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
       )}
 
       {/* 战术耳语条（仅在辅助开启时出现） */}
-      {assistEnabled && analysis && (
+      {assistEnabled && (analysis || engineLines.length > 0 || hintLoading) && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-full border border-emerald-200/70 bg-emerald-50/70 px-3 py-1.5 text-[11px] text-emerald-900" data-assist="whisper">
-          {analysis.recommendations.length > 0 ? (
+          <EngineBadge engine={engineHint?.engine} depth={engineHint?.depth} loading={hintLoading && engineLines.length === 0} />
+          {engineLines.length > 0 ? (
+            <span className="flex flex-wrap items-center gap-1">
+              {engineLines.slice(0, 3).map((entry, i) => {
+                const active = i === activeLineIdx
+                return (
+                  <button
+                    key={entry.uci}
+                    type="button"
+                    onMouseEnter={() => setHoveredLineIdx(i)}
+                    onFocus={() => setHoveredLineIdx(i)}
+                    onClick={() => {
+                      setHoveredLineIdx(i)
+                      if (entry.from) setSelected(entry.from)
+                    }}
+                    aria-pressed={active}
+                    className={`rounded px-1.5 py-0.5 font-mono transition ${active ? "bg-emerald-700 text-white shadow" : "hover:bg-emerald-100"}`}
+                  >
+                    {entry.line.label || `${entry.uci.slice(0, 2)}→${entry.uci.slice(2, 4)}`}
+                    <span className={`ml-1 font-sans ${active ? "text-emerald-100" : "text-emerald-800/75"}`}>{hintScoreText(entry.line)}</span>
+                  </button>
+                )
+              })}
+              {activeLine?.line.ponder && <span className="rounded-full bg-orange-100 px-2 py-0.5 font-mono text-orange-800">对策 {activeLine.line.ponder.slice(0, 2)}→{activeLine.line.ponder.slice(2, 4)}</span>}
+            </span>
+          ) : analysis && analysis.recommendations.length > 0 ? (
             <span className="truncate">
               推荐：
               {analysis.recommendations.slice(0, 3).map((rec, i) => (
@@ -453,7 +568,7 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
           ) : (
             <span className="text-emerald-800/70">暂无可执行的走法</span>
           )}
-          {analysis.myThreatenedPieces.size > 0 && (
+          {analysis && analysis.myThreatenedPieces.size > 0 && (
             <span className="rounded-full bg-rose-100 px-2 py-0.5 font-medium text-rose-800">⚠ {analysis.myThreatenedPieces.size} 子受威胁</span>
           )}
           <button
@@ -488,5 +603,23 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit }: 
         </div>
       )}
     </div>
+  )
+}
+
+/** 引擎徽标：有结果时显示「引擎 d深度」，分析中则柔和呼吸。 */
+export function EngineBadge({ engine, depth, loading }: { engine?: string; depth?: number; loading: boolean }) {
+  if (loading || !engine) {
+    return (
+      <span className="inline-flex animate-pulse items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 font-medium text-emerald-800 ring-1 ring-emerald-200">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
+        引擎推演中…
+      </span>
+    )
+  }
+  return (
+    <span className="rounded-full bg-white/80 px-2 py-0.5 font-medium text-emerald-800 ring-1 ring-emerald-200">
+      {engine}
+      {depth ? <span className="ml-1 font-mono text-emerald-700/80">d{depth}</span> : null}
+    </span>
   )
 }

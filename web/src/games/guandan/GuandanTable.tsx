@@ -4,6 +4,8 @@ import { Button } from "../../components/Button"
 import { playSound } from "../../audio/sound"
 import { useAssist } from "../../store/assist"
 import { GUANDAN_THEMES, usePrefs } from "../../store/prefs"
+import type { EngineHintPayload, SpectatorViewMode } from "../../net/types"
+import { EngineBadge } from "../chess/ChessBoard"
 import {
   finishRankLabel,
   isBombPattern,
@@ -47,10 +49,13 @@ interface GuandanTableProps {
   /** 仅控制按钮是否可点（非本人回合、暂停时为 false），不影响座位朝向。 */
   canMove: boolean
   seatsMeta?: GuandanTableSeatMeta[]
-  /** 观战者手牌可见模式；玩家忽略。 */
-  spectatorView?: "team0" | "team1" | "hidden" | "all"
+  /** 观战者手牌可见模式；玩家忽略。非掼蛋模式值按默认朝向处理。 */
+  spectatorView?: SpectatorViewMode
   /** 正在思考的 Bot 席位。 */
   thinkingSeats?: string[]
+  /** 服务端引擎分析（game.hint 单播）；关闭战辅时为 null。 */
+  engineHint?: EngineHintPayload | null
+  hintLoading?: boolean
   onAction: (action: GuandanAction) => void
 }
 
@@ -448,6 +453,8 @@ export function GuandanTable({
   seatsMeta = [],
   spectatorView,
   thinkingSeats = [],
+  engineHint = null,
+  hintLoading = false,
   onAction,
 }: GuandanTableProps) {
   const themeKey = usePrefs((s) => s.guandanTableTheme)
@@ -601,7 +608,45 @@ export function GuandanTable({
         : null,
     [assistEnabled, isPlayer, view.hand, levelRank, wildcardEnabled, view.phase, view.lastPlay, mySeatId, topSeat, hints?.eligibleCards, canPass],
   )
-  const recommendedIds = new Set(assist?.recommendation?.cardIds ?? [])
+
+  // ---- 服务端引擎线路：有结果时优先于本地推荐 ----
+  const engineLines = useMemo(() => {
+    if (!assistEnabled || !isPlayer || !canMove || !engineHint?.lines?.length) return []
+    return engineHint.lines
+      .map((line) => {
+        const action = line.action ?? {}
+        const type = typeof action.type === "string" ? action.type : ""
+        const cards = Array.isArray(action.cards) ? (action.cards as unknown[]).map(Number).filter((n) => Number.isFinite(n)) : []
+        const card = typeof action.card === "number" ? action.card : Number.NaN
+        return { line, type, cards, card: Number.isFinite(card) ? card : null }
+      })
+      .filter((entry) => entry.type === "pass" || entry.cards.length > 0 || entry.card !== null)
+      .slice(0, 3)
+  }, [assistEnabled, isPlayer, canMove, engineHint])
+  const [selectedHintIdx, setSelectedHintIdx] = useState(0)
+  useEffect(() => {
+    setSelectedHintIdx(0)
+  }, [engineHint])
+  const activeHintIdx = engineLines.length > 0 ? Math.min(selectedHintIdx, engineLines.length - 1) : 0
+  const activeHint = engineLines[activeHintIdx]
+  // 推荐牌：引擎线路优先，否则本地分析。
+  const recommendedIds = new Set(
+    engineLines.length > 0
+      ? activeHint?.type === "play"
+        ? activeHint.cards
+        : activeHint?.card !== null && activeHint?.card !== undefined
+          ? [activeHint.card]
+          : []
+      : (assist?.recommendation?.cardIds ?? []),
+  )
+  const applyHint = (entry: (typeof engineLines)[number]) => {
+    if (entry.type === "pass") {
+      setSelected([])
+      return
+    }
+    if (entry.type === "play") setSelected(entry.cards)
+    else if (entry.card !== null) setSelected([entry.card])
+  }
 
   // ---- 本副已出牌总览（100% 公开信息） ----
   const history = view.playHistory ?? []
@@ -797,26 +842,63 @@ export function GuandanTable({
       </div>
 
       {/* 战术耳语条：仅在辅助开启且本人是玩家时出现 */}
-      {assistEnabled && isPlayer && assist && (
+      {assistEnabled && isPlayer && (assist || engineLines.length > 0 || hintLoading) && (
         <div className="flex flex-wrap items-center gap-2 rounded-full border border-emerald-200/70 bg-emerald-50/80 px-3 py-1.5 text-[11px] text-emerald-900 shadow-sm" data-assist="whisper">
-          <span className="rounded-full bg-white/80 px-2 py-0.5 font-mono text-emerald-800 ring-1 ring-emerald-200">
-            炸×{assist.digest.bombs} · 配×{assist.digest.wilds} · 大小王×{assist.digest.bigJokers + assist.digest.smallJokers}
-          </span>
-          {assist.recommendation ? (
+          {engineLines.length > 0 ? (
+            <EngineBadge engine={engineHint?.engine} depth={engineHint?.depth} loading={false} />
+          ) : (
+            <EngineBadge engine="掼蛋引擎" loading={false} />
+          )}
+          {hintLoading && engineLines.length === 0 && <span className="animate-pulse text-emerald-800/75">推演中…</span>}
+          {assist && (
+            <span className="rounded-full bg-white/80 px-2 py-0.5 font-mono text-emerald-800 ring-1 ring-emerald-200">
+              炸×{assist.digest.bombs} · 配×{assist.digest.wilds} · 大小王×{assist.digest.bigJokers + assist.digest.smallJokers}
+            </span>
+          )}
+          {engineLines.length > 0 ? (
+            <span className="flex flex-wrap items-center gap-1">
+              {engineLines.slice(0, 3).map((entry, i) => (
+                <button
+                  key={`${entry.type}-${i}`}
+                  type="button"
+                  onClick={() => {
+                    setSelectedHintIdx(i)
+                    applyHint(entry)
+                  }}
+                  aria-pressed={i === activeHintIdx}
+                  className={`rounded-full border px-2.5 py-0.5 transition ${
+                    i === activeHintIdx ? "border-emerald-600 bg-emerald-700 text-white shadow" : "border-emerald-200/80 bg-white/85 hover:border-emerald-400 hover:bg-white"
+                  }`}
+                >
+                  <span className="font-medium">{entry.line.label}</span>
+                  {entry.line.reason && <span className={`ml-1 ${i === activeHintIdx ? "text-emerald-100" : "text-emerald-800/70"}`}>· {entry.line.reason}</span>}
+                </button>
+              ))}
+            </span>
+          ) : assist?.recommendation ? (
             <span className="truncate">
               建议：<span className="font-medium">{assist.recommendation.label}</span>
               <span className="ml-1 text-emerald-800/75">（{assist.recommendation.reason}）</span>
             </span>
           ) : (
-            <span className="text-emerald-800/70">当前没有合适的出牌建议</span>
+            !hintLoading && <span className="text-emerald-800/70">当前没有合适的出牌建议</span>
           )}
-          {assist.recommendation && (assist.recommendation.cardIds.length > 0 || assist.recommendation.action.type === "pass") && (
+          {engineLines.length === 0 && assist?.recommendation && (assist.recommendation.cardIds.length > 0 || assist.recommendation.action.type === "pass") && (
             <button
               type="button"
               onClick={() => setSelected(assist.recommendation!.action.type === "pass" ? [] : [...assist.recommendation!.cardIds])}
               className="ml-auto rounded-full bg-emerald-700 px-2.5 py-0.5 font-medium text-white shadow hover:bg-emerald-800"
             >
               {assist.recommendation.action.type === "pass" ? "清空选中（建议不出）" : "选推荐牌"}
+            </button>
+          )}
+          {engineLines.length > 0 && activeHint && (
+            <button
+              type="button"
+              onClick={() => applyHint(activeHint)}
+              className="ml-auto rounded-full bg-emerald-700 px-2.5 py-0.5 font-medium text-white shadow hover:bg-emerald-800"
+            >
+              {activeHint.type === "pass" ? "清空选中（建议不出）" : "选推荐牌"}
             </button>
           )}
         </div>

@@ -17,7 +17,7 @@ function usePathname(): string {
   return path
 }
 
-/** 轻量路径匹配：/ 、/learn、/learn/:gameId、/rooms/:id、/replay/:id。 */
+/** 轻量路径匹配：/ 、/learn、/learn/:gameId、/rooms/:id、/replay/:id；gameId 取值见 pages/Learn 的 VALID。 */
 function matchRoute(path: string) {
   const learn = /^\/learn(?:\/([^/]+))?$/.exec(path)
   if (learn) return { page: "learn" as const, id: learn[1] ? parseLearnGame(decodeURIComponent(learn[1])) : "chess" as const }

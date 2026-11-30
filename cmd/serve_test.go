@@ -23,7 +23,9 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/holdem"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -205,6 +207,15 @@ func TestListMatchesEmptyIsArray(t *testing.T) {
 	status, body := doRequest(t, server, http.MethodGet, "/api/matches", "")
 	if status != http.StatusOK || !strings.Contains(body, `"matches":[]`) {
 		t.Fatalf("empty list must be []: status %d body %s", status, body)
+	}
+}
+
+func TestGameRegistry(t *testing.T) {
+	registry := newGameRegistry()
+	for _, id := range []string{"chess", "xiangqi", "guandan", "doudizhu", "texas_holdem"} {
+		if registry.Lookup(id) == nil {
+			t.Errorf("game %s is not registered", id)
+		}
 	}
 }
 
@@ -413,6 +424,97 @@ func TestReplayGuandanFinishedShowsHands(t *testing.T) {
 			t.Fatalf("frame %d exposes hands before the match is over", i+1)
 		}
 	}
+}
+
+func TestReplayDouDizhuFinishedShowsHands(t *testing.T) {
+	rules := doudizhu.New()
+	config := `{"firstBidMode":"seat0"}`
+	seats := []engine.SeatID{"s0", "s1", "s2"}
+	state, err := rules.Init(json.RawMessage(config), seats, []byte("secret-seed-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bid := `{"type":"bid","score":3}`
+	state, _, err = rules.Apply(state, "s0", json.RawMessage(bid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := rules.Project(state, "s0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var landlord struct {
+		Hand []doudizhu.Card `json:"hand"`
+	}
+	if err := json.Unmarshal(view, &landlord); err != nil || len(landlord.Hand) != 20 {
+		t.Fatalf("landlord hand: %s (%v)", view, err)
+	}
+
+	// Let the landlord clear the hand one single at a time while both peasants pass.
+	pairs := []seatAction{{"s0", bid}}
+	for i, card := range landlord.Hand {
+		pairs = append(pairs, seatAction{"s0", fmt.Sprintf(`{"type":"play","cards":[%d]}`, card.ID)})
+		if i < len(landlord.Hand)-1 {
+			pairs = append(pairs, seatAction{"s1", `{"type":"pass"}`}, seatAction{"s2", `{"type":"pass"}`})
+		}
+	}
+	last := finishedCardReplay(t, rules, config, seats, pairs, []int{0, 17, 17})
+	if last.Result.Reason != "landlord_win" || !slices.Equal(last.Result.Winners, []engine.SeatID{"s0"}) {
+		t.Fatalf("unexpected result: %+v", last.Result)
+	}
+}
+
+func TestReplayHoldemFinishedShowsHands(t *testing.T) {
+	seats := []engine.SeatID{"s0", "s1"}
+	pairs := []seatAction{{"s0", `{"type":"all_in"}`}, {"s1", `{"type":"call"}`}}
+	last := finishedCardReplay(t, holdem.New(), `{"startingStack":200}`, seats, pairs, []int{2, 2})
+	if last.Result.Reason != "holdem_win" || len(last.Result.Winners) != 1 {
+		t.Fatalf("unexpected result: %+v", last.Result)
+	}
+}
+
+func finishedCardReplay(t *testing.T, rules engine.GameEngine, config string, seats []engine.SeatID,
+	pairs []seatAction, handSizes []int,
+) ReplayFrame {
+	t.Helper()
+	server, db := newTestServer(t)
+	id := "R-" + rules.ID()
+	seedFinishedMatch(t, db, id, rules, config, seats, pairs)
+
+	status, body := doRequest(t, server, http.MethodGet, "/api/matches/"+id+"/replay", "")
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	if strings.Contains(body, `"seed"`) || strings.Contains(body, "secret-seed-bytes") ||
+		strings.Contains(body, base64.StdEncoding.EncodeToString([]byte("secret-seed-bytes"))) {
+		t.Fatal("replay body leaks seed")
+	}
+	match, frames := decodeReplay(t, body)
+	if match.GameID != rules.ID() || match.Status != "finished" || len(frames) != len(pairs)+1 {
+		t.Fatalf("match %+v, frames %d, want %d", match, len(frames), len(pairs)+1)
+	}
+	last := frames[len(frames)-1]
+	if frames[0].Version != 1 || last.Version != match.Version || last.Version != int64(len(frames)) || !last.Result.Finished {
+		t.Fatalf("invalid replay bounds: versions %d..%d, match version %d, result %+v",
+			frames[0].Version, last.Version, match.Version, last.Result)
+	}
+	for _, frame := range frames[:len(frames)-1] {
+		if strings.Contains(string(frame.View), `"hands"`) {
+			t.Fatalf("frame %d reveals hands before the finish", frame.Version)
+		}
+	}
+	var view struct {
+		Hands map[engine.SeatID][]json.RawMessage `json:"hands"`
+	}
+	if err := json.Unmarshal(last.View, &view); err != nil || len(view.Hands) != len(seats) {
+		t.Fatalf("invalid final hands: %s (%v)", last.View, err)
+	}
+	for i, seat := range seats {
+		if hand := view.Hands[seat]; hand == nil || len(hand) != handSizes[i] {
+			t.Errorf("seat %s hand = %s, want %d cards", seat, mustJSON(hand), handSizes[i])
+		}
+	}
+	return last
 }
 
 func TestReplayInProgressIsForbidden(t *testing.T) {

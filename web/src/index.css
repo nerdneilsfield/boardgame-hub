@@ -270,14 +270,12 @@ body {
   will-change: transform, opacity;
 }
 
-/* 发牌：逐张错峰落下，配合 --deal-delay 控制节奏。 */
+/* 发牌：逐张错峰轻盈上浮，保持全程可见避免后台标签帧节流导致手牌隐身。 */
 @keyframes card-deal {
   from {
-    opacity: 0;
-    transform: translateY(18px) scale(0.92);
+    transform: translateY(14px) scale(0.95);
   }
   to {
-    opacity: 1;
     transform: translateY(0) scale(1);
   }
 }

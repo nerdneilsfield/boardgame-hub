@@ -145,7 +145,9 @@ export function PrefsToolbar({ gameId }: { gameId?: GameId }) {
 
   const showChess = gameId === "chess" || gameId === undefined
   const showXiangqi = gameId === "xiangqi" || gameId === undefined
-  const showGuandan = gameId === "guandan" || gameId === undefined
+  // 同一套绒桌配色用于三款牌类游戏。
+  const showTable = gameId === undefined || gameId === "guandan" || gameId === "doudizhu" || gameId === "texas_holdem"
+  const tableTitle = gameId === undefined ? "牌桌配色（掼蛋 / 斗地主 / 德扑）" : "牌桌配色"
 
   return (
     <div className="relative flex items-center gap-1.5" ref={wrapRef}>
@@ -242,9 +244,9 @@ export function PrefsToolbar({ gameId }: { gameId?: GameId }) {
               />
             )}
 
-            {showGuandan && (
+            {showTable && (
               <OptionRow<GuandanTableTheme>
-                title="掼蛋牌桌配色"
+                title={tableTitle}
                 value={guandanTableTheme}
                 onSelect={(key) => {
                   setGuandanTableTheme(key)

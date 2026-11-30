@@ -5,14 +5,19 @@ import { Clock } from "../components/Clock"
 import { GameStage } from "../components/GameStage"
 import { PrefsToolbar } from "../components/PrefsToolbar"
 import type { ChessView } from "../games/chess/ChessBoard"
+import type { DoudizhuView } from "../games/doudizhu/model"
+import type { HoldemView } from "../games/holdem/model"
 import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import { LearnContent } from "../learn/LearnContent"
 import { getRoom } from "../net/api"
 import type { GameId, GameResult, Role, RoomSummary, Seat, SpectatorViewMode } from "../net/types"
+import { useAssist } from "../store/assist"
 import { useRoom } from "../store/room"
 import { useSession } from "../store/session"
 import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
 import { PHASE_LABELS, rankLabel, type GuandanEvent, type GuandanView } from "../games/guandan/model"
+import { PHASE_LABELS as DOUDIZHU_PHASE_LABELS } from "../games/doudizhu/model"
+import { formatChips } from "../games/holdem/model"
 import { poeticBotName, poeticRoomName, poeticRoomSubtitle } from "../utils/poeticNames"
 
 const STATUS_LABELS: Record<RoomSummary["status"], string> = {
@@ -33,12 +38,35 @@ const WS_LABELS: Record<string, string> = {
 const BOT_LEVELS = [1, 2, 3]
 const BOT_LEVEL_LABELS: Record<number, string> = { 1: "简单", 2: "普通", 3: "困难" }
 
-const SPECTATOR_VIEW_OPTIONS: { mode: SpectatorViewMode; label: string }[] = [
-  { mode: "team0", label: "红队视角 (1·3号)" },
-  { mode: "team1", label: "蓝队视角 (2·4号)" },
-  { mode: "hidden", label: "隐藏手牌" },
-  { mode: "all", label: "四家明牌" },
-]
+/** 各游戏观战视角选项；`all` 仅全 Bot 桌可用，由 Room 过滤。 */
+const SPECTATOR_VIEW_OPTIONS: Record<string, { mode: SpectatorViewMode; label: string }[]> = {
+  guandan: [
+    { mode: "team0", label: "红队视角 (1·3号)" },
+    { mode: "team1", label: "蓝队视角 (2·4号)" },
+    { mode: "hidden", label: "隐藏手牌" },
+    { mode: "all", label: "四家明牌" },
+  ],
+  doudizhu: [
+    { mode: "landlord", label: "看地主" },
+    { mode: "peasants", label: "看农民" },
+    { mode: "hidden", label: "隐藏手牌" },
+    { mode: "all", label: "三家明牌" },
+  ],
+  texas_holdem: [
+    { mode: "hidden", label: "隐藏底牌" },
+    { mode: "all", label: "全部明牌" },
+  ],
+}
+
+/** 观战视角缺省值与后端 defaultSpectatorView 对齐。 */
+const DEFAULT_SPECTATOR_VIEW: Record<string, SpectatorViewMode> = {
+  guandan: "team0",
+  doudizhu: "landlord",
+  texas_holdem: "hidden",
+}
+
+/** 终局原因（斗地主 / 德州的非和棋结果不应显示“和棋”）。 */
+const NO_DRAW_GAMES = new Set(["guandan", "doudizhu", "texas_holdem"])
 
 export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const guest = useSession((s) => s.guest)
@@ -48,6 +76,10 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const room = useRoom((s) => s.room)
   const game = useRoom((s) => s.game)
   const lastError = useRoom((s) => s.lastError)
+  const hint = useRoom((s) => s.hint)
+  const hintLoading = useRoom((s) => s.hintLoading)
+  const requestHint = useRoom((s) => s.requestHint)
+  const assistEnabled = useAssist((s) => s.enabled)
   const connect = useRoom((s) => s.connect)
   const disconnect = useRoom((s) => s.disconnect)
   const setReady = useRoom((s) => s.setReady)
@@ -117,6 +149,8 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
     return null
   })()
   const guandanInfo = room?.gameId === "guandan" && game?.view ? (game.view as GuandanView) : null
+  const doudizhuInfo = room?.gameId === "doudizhu" && game?.view ? (game.view as DoudizhuView) : null
+  const holdemInfo = room?.gameId === "texas_holdem" && game?.view ? (game.view as HoldemView) : null
 
   const canMove = !!room && !!game && room.myRole === "player" && iAmActive && !room.paused && !finished
   // 接管仅限观战且未占座者：已占座玩家（含房主）点接管会被后端 403。
@@ -128,7 +162,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   )
 
   // ---- 音效引擎：以 ref 去重，首帧快照与重连绝不误触发 ----
-  const soundRef = useRef<{ matchKey: string; version: number; finished: boolean; myActive: boolean; status: string; boardPieces: number } | null>(null)
+  const soundRef = useRef<{ matchKey: string; version: number; finished: boolean; myActive: boolean; status: string; boardPieces: number; community: number } | null>(null)
   useEffect(() => {
     if (!room || !game) return
     const matchKey = `${room.id}:${room.matchId ?? ""}`
@@ -147,11 +181,16 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
       }
       return 0
     })()
+    const communityCount = room.gameId === "texas_holdem" ? ((game.view as HoldemView).community?.length ?? 0) : 0
+    const rawEvent = game.event && typeof game.event === "object" ? (game.event as { type?: unknown; action?: unknown; pattern?: { bombTier?: unknown }; cards?: unknown[] }) : null
+    const eventType = typeof rawEvent?.type === "string" ? rawEvent.type : ""
+    // 德州事件为 { type: "action", action: "fold" | "check" | ... }。
+    const holdemAction = typeof rawEvent?.action === "string" ? rawEvent.action : ""
     const prev = soundRef.current
 
     if (!prev || prev.matchKey !== matchKey) {
       // 首帧 / 换对局 / 重连：只记录基线，不发声。
-      soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount }
+      soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount, community: communityCount }
       return
     }
 
@@ -178,30 +217,61 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         else if (pieceCount < prev.boardPieces) playSound("xiangqi_capture")
         else playSound("xiangqi_move")
       } else if (room.gameId === "guandan") {
-        const ev = game.event as GuandanEvent | null
-        if (ev && typeof ev === "object" && typeof ev.type === "string") {
-          if (ev.type === "play") {
-            if ((ev.pattern?.bombTier ?? 0) > 0) playSound("card_bomb")
-            else playSound("card_play", { count: ev.cards?.length ?? 1 })
-          } else if (ev.type === "pass") {
+        const gev = game.event as GuandanEvent | null
+        if (gev && typeof gev === "object" && typeof gev.type === "string") {
+          if (gev.type === "play") {
+            if ((gev.pattern?.bombTier ?? 0) > 0) playSound("card_bomb")
+            else playSound("card_play", { count: gev.cards?.length ?? 1 })
+          } else if (gev.type === "pass") {
             playSound("card_pass")
-          } else if (ev.type === "tribute" || ev.type === "return_tribute") {
+          } else if (gev.type === "tribute" || gev.type === "return_tribute") {
             playSound("card_play", { count: 1 })
           }
         }
+      } else if (room.gameId === "doudizhu") {
+        if (eventType === "play") {
+          if (Number(rawEvent?.pattern?.bombTier ?? 0) > 0) playSound("card_bomb")
+          else playSound("card_play", { count: rawEvent?.cards?.length ?? 1 })
+        } else if (eventType === "pass") {
+          playSound("card_pass")
+        } else if (eventType === "bid") {
+          playSound("card_select")
+        }
+      } else if (room.gameId === "texas_holdem") {
+        if (holdemAction === "all_in") playSound("chip_allin")
+        else if (holdemAction === "call" || holdemAction === "raise") playSound("chip_bet")
+        else if (holdemAction === "fold") playSound("card_pass")
+        else if (holdemAction === "check") playSound("card_select")
+        if (communityCount > prev.community) playSound("card_flip")
       }
     } else if (!prev.myActive && myActive && !game.result.finished && room.status === "playing") {
       // 轮到我：轻提示（与走子音效不在同一帧）
       playSound("turn_notify")
     }
 
-    soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount }
+    soundRef.current = { matchKey, version, finished: game.result.finished, myActive, status: room.status, boardPieces: pieceCount, community: communityCount }
   }, [room, game, mySeatId])
   const opponentThinking = !!twoSeat && !!room && thinkingSeats.some((id) => id !== mySeatId)
-  // 观战掼蛋：是否允许“四家明牌”。
-  const allSeatsAreBots = !!room && room.seats.every((s) => s.type === "bot")
-  const showSpectatorSwitcher = !!room && room.gameId === "guandan" && room.myRole === "spectator" && isPlaying
-  const activeSpectatorView: SpectatorViewMode = room?.spectatorView ?? "team0"
+  // 观战：是否允许“全部明牌”（所有已占座席位都是 Bot）。
+  const allSeatsAreBots = !!room && room.seats.filter((s) => s.type === "bot" || !!s.userId).every((s) => s.type === "bot")
+  const hasSpectatorSwitcher = !!room && (room.gameId === "guandan" || room.gameId === "doudizhu" || (room.gameId === "texas_holdem" && allSeatsAreBots))
+  const showSpectatorSwitcher = hasSpectatorSwitcher && room?.myRole === "spectator" && isPlaying
+  const spectatorOptions = room ? (SPECTATOR_VIEW_OPTIONS[room.gameId] ?? []) : []
+  const activeSpectatorView: SpectatorViewMode = room?.spectatorView ?? (room ? (DEFAULT_SPECTATOR_VIEW[room.gameId] ?? "hidden") : "hidden")
+
+  // ---- 隐身引擎提示：只在战辅开启、轮到我且未终局时，每个版本请求一次 ----
+  const lastRequestedHintVersion = useRef<number | null>(null)
+  useEffect(() => {
+    if (!assistEnabled || !canMove || !game || finished) {
+      lastRequestedHintVersion.current = null
+      return
+    }
+    if (lastRequestedHintVersion.current === game.version) return
+    lastRequestedHintVersion.current = game.version
+    requestHint()
+  }, [assistEnabled, canMove, game, finished, requestHint])
+  const engineHint = assistEnabled && game && hint && hint.version === game.version ? hint : null
+  const showHintLoading = assistEnabled && canMove && !finished && hintLoading
 
   const copyLink = async () => {
     const url = `${window.location.origin}/rooms/${roomId}`
@@ -232,20 +302,34 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         }))}
         spectatorView={room.spectatorView}
         thinkingSeats={thinkingSeats}
+        engineHint={engineHint}
+        hintLoading={showHintLoading}
         onSubmit={(payload) => void submitAction(payload)}
       />
     )
-  }, [room, game, mySeatId, canMove, thinkingSeats, submitAction])
+  }, [room, game, mySeatId, canMove, thinkingSeats, submitAction, engineHint, showHintLoading])
 
   const gameClock = game?.clock ?? null
   const turnLabel = twoSeat ? twoSeat.sideLabel(twoSeat.turnSeat) : ""
   // 双人棋类 moves 均为半步数（红/白先行），换算为回合号。
   const moveNumber = twoSeat ? Math.floor(twoSeat.moves / 2) + 1 : 0
   const guandanStatus = guandanInfo ? `第 ${guandanInfo.round} 副 · 打 ${rankLabel(guandanInfo.levelRank)} · ${PHASE_LABELS[guandanInfo.phase] ?? guandanInfo.phase}` : ""
+  const doudizhuStatus = doudizhuInfo
+    ? `${DOUDIZHU_PHASE_LABELS[doudizhuInfo.phase] ?? doudizhuInfo.phase} · 底分 ${doudizhuInfo.baseScore} · 倍数 ×${doudizhuInfo.multiplier}`
+    : ""
+  const holdemStatus = holdemInfo
+    ? `第 ${holdemInfo.handNumber} 手 · 盲注 ${formatChips(holdemInfo.smallBlind)}/${formatChips(holdemInfo.bigBlind)} · 底池 ${formatChips(holdemInfo.pot)}`
+    : ""
+  const cardStatus = doudizhuStatus || holdemStatus
 
   const replayPath = `/replay/${room?.matchId || room?.id || roomId}`
-  const anySeatEmpty = !!room && room.seats.some((s) => s.type === "human" && !s.userId)
   const showRematch = isOver && !!room
+  // 开局门槛：占座数达到 minPlayers（缺省 = 全部席位）即可，不再要求坐满。
+  const minNeed = room?.minPlayers ?? room?.seats.length ?? 0
+  const maxSeats = room?.maxPlayers ?? room?.seats.length ?? 0
+  const occupiedCount = room ? room.seats.filter((s) => s.type === "bot" || !!s.userId).length : 0
+  const belowMin = occupiedCount < minNeed
+  const variableSeats = !!room && minNeed < maxSeats
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
@@ -340,7 +424,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                   </Button>
                   {isHost && (
                     <>
-                      <Button size="sm" onClick={() => rematch(true)} disabled={anySeatEmpty}>
+                      <Button size="sm" onClick={() => rematch(true)} disabled={belowMin}>
                         再来一局
                       </Button>
                       <Button size="sm" variant="secondary" onClick={() => rematch(false)}>
@@ -351,7 +435,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                 </div>
               </div>
               {!isHost && <div className="mt-2 text-xs text-gray-400">等待房主开启下一局</div>}
-              {isHost && anySeatEmpty && <div className="mt-2 text-xs text-gray-400">有空席时无法直接再来一局，可先“重新选座”补齐。</div>}
+              {isHost && belowMin && <div className="mt-2 text-xs text-gray-400">占座不足 {minNeed} 人时无法直接再来一局，可先“重新选座”补齐。</div>}
             </div>
           )}
           {room?.paused && (
@@ -360,7 +444,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
           {showSpectatorSwitcher && (
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap rounded-lg border border-gray-200 bg-white p-1 text-xs shadow-sm">
-                {SPECTATOR_VIEW_OPTIONS.filter((o) => o.mode !== "all" || allSeatsAreBots).map((o) => (
+                {spectatorOptions.filter((o) => o.mode !== "all" || allSeatsAreBots).map((o) => (
                   <button
                     key={o.mode}
                     type="button"
@@ -402,6 +486,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
               </span>
             )}
             {!finished && guandanStatus && <span className="text-xs text-gray-500">{guandanStatus}</span>}
+            {!finished && cardStatus && <span className="text-xs text-gray-500">{cardStatus}</span>}
           </div>
         </div>
 
@@ -452,8 +537,14 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                 </div>
                 {!isHost && room.myRole === "player" && <p className="mt-2 text-xs text-gray-500">准备后等待房主开始对局</p>}
                 {!isHost && room.myRole === "spectator" && <p className="mt-2 text-xs text-gray-500">点击席位上的“入座”即可加入；或等待房主开始</p>}
+                {variableSeats && (
+                  <p className="mt-2 text-xs text-gray-500" data-seat-hint="variable">
+                    已就座 {occupiedCount}/{maxSeats} 人（满 {minNeed} 人即可开局）
+                  </p>
+                )}
                 {isHost && mySeat && !mySeat.ready && !canStart(room, myUserId) && <p className="mt-2 text-xs text-gray-500">其他玩家准备后即可开始</p>}
-                {isHost && canStart(room, myUserId) && <p className="mt-2 text-xs text-gray-500">所有席位已就绪，可直接开始</p>}
+                {isHost && belowMin && !variableSeats && <p className="mt-2 text-xs text-gray-500">还需 {minNeed - occupiedCount} 人入座才能开始</p>}
+                {isHost && canStart(room, myUserId) && <p className="mt-2 text-xs text-gray-500">所有已入座玩家均已准备，可直接开始</p>}
               </>
             )}
             {room && isPlaying && (
@@ -485,7 +576,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
                 </Button>
                 {isHost && (
                   <>
-                    <Button onClick={() => rematch(true)} disabled={anySeatEmpty}>
+                    <Button onClick={() => rematch(true)} disabled={belowMin}>
                       再来一局
                     </Button>
                     <Button variant="secondary" onClick={() => rematch(false)}>
@@ -519,22 +610,24 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   )
 }
 
-/** 开局条件：所有席位已被占据（Bot 或有人），且除我之外的人类都已准备。 */
-function canStart(room: { seats: Seat[] }, myUserId: string): boolean {
-  const occupied = room.seats.every((s) => s.type === "bot" || !!s.userId)
-  const othersReady = room.seats.every((s) => s.type === "bot" || !s.userId || s.userId === myUserId || s.ready)
-  return occupied && othersReady
+/** 开局条件：占座数达到 minPlayers，且除我之外已入座的人类都已准备。 */
+function canStart(room: { seats: Seat[]; minPlayers?: number }, myUserId: string): boolean {
+  const occupied = room.seats.filter((s) => s.type === "bot" || !!s.userId)
+  if (occupied.length < (room.minPlayers ?? room.seats.length)) return false
+  return occupied.every((s) => s.type === "bot" || s.userId === myUserId || s.ready)
 }
 
 function seatLabel(gameId: string, index: number): string {
   if (gameId === "chess") return index === 0 ? "白方" : "黑方"
   if (gameId === "xiangqi") return index === 0 ? "红方" : "黑方"
   if (gameId === "guandan") return index % 2 === 0 ? `红队 ${index + 1} 号` : `蓝队 ${index + 1} 号`
+  if (gameId === "doudizhu") return `${index + 1} 号位`
+  if (gameId === "texas_holdem") return `座位 ${index + 1}`
   return `席位 ${index + 1}`
 }
 
 function resultTitle(result: GameResult, room: { seats: Seat[]; mySeatId: string; gameId: string } | null, roomId: string): string {
-  if (result.winners.length === 0) return room?.gameId === "guandan" ? "对局结束" : "和棋"
+  if (result.winners.length === 0) return room && NO_DRAW_GAMES.has(room.gameId) ? "对局结束" : "和棋"
   if (room && result.winners.includes(room.mySeatId)) return "你赢了"
   const names = result.winners.map((id) => {
     const seat = room?.seats.find((s) => s.seatId === id)

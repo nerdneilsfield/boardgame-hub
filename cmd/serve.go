@@ -17,12 +17,17 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/doudizhu_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/holdem_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/uci"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/xiangqi_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/buildinfo"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/holdem"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/xiangqi"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
@@ -69,6 +74,8 @@ func newGameRegistry() *engine.Registry {
 	registry.Register(chess.New())
 	registry.Register(guandan.New())
 	registry.Register(xiangqi.New())
+	registry.Register(doudizhu.New())
+	registry.Register(holdem.New())
 	return &registry
 }
 
@@ -82,11 +89,15 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	registry := newGameRegistry()
 	var bots bot.Registry
 	bots.Register("guandan", guandan_ai.New())
+	bots.Register("doudizhu", doudizhu_ai.New())
+	bots.Register("texas_holdem", holdem_ai.New())
 	if pool := registerUCI(logger, &bots, "chess", "stockfish", opts.stockfishPath, ""); pool != nil {
 		defer func() { _ = pool.Close() }()
 	}
 	if pool := registerUCI(logger, &bots, "xiangqi", "pikafish", opts.pikafishPath, opts.pikafishNNUE); pool != nil {
 		defer func() { _ = pool.Close() }()
+	} else {
+		bots.Register("xiangqi", xiangqi_ai.New())
 	}
 	scheduler := bot.NewScheduler(opts.botDelay, 8*time.Second)
 	if opts.botDelay > 0 {
@@ -191,7 +202,11 @@ func registerUCI(logger *zap.Logger, bots *bot.Registry, gameID, name, flagPath,
 	}
 	pool, err := uci.NewPool(uci.Config{BinaryPath: path, EvalFile: evalFile})
 	if err != nil {
-		logger.Info("using fallback bot", zap.String("game", gameID), zap.String("engine", path), zap.Error(err))
+		message := "using fallback bot"
+		if gameID == "xiangqi" {
+			message = "using built-in Xiangqi Alpha-Beta AI"
+		}
+		logger.Info(message, zap.String("game", gameID), zap.String("engine", path), zap.Error(err))
 		return nil
 	}
 	bots.Register(gameID, pool)

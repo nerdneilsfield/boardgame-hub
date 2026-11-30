@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { analyzeXiangqiTactics } from "../../assist/xiangqiTactics"
 import { useAssist } from "../../store/assist"
 import { XIANGQI_THEMES, usePrefs, type XiangqiThemeSpec } from "../../store/prefs"
+import type { EngineHintPayload } from "../../net/types"
+import { EngineBadge, hintScoreText } from "../chess/ChessBoard"
 import {
   parseXiangqiSquare,
   pieceAt,
@@ -21,6 +23,9 @@ interface XiangqiBoardProps {
   mySeatId: string
   canMove: boolean
   onSubmit: (uci: string) => void
+  /** 服务端引擎分析；缺省或关闭战辅时为 null。 */
+  engineHint?: EngineHintPayload | null
+  hintLoading?: boolean
 }
 
 const COLS = 9
@@ -194,7 +199,7 @@ function Grid({ flipped, theme }: { flipped: boolean; theme: XiangqiThemeSpec })
   return <g>{lines}</g>
 }
 
-export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }: XiangqiBoardProps) {
+export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit, engineHint = null, hintLoading = false }: XiangqiBoardProps) {
   const themeKey = usePrefs((s) => s.xiangqiBoardTheme)
   const theme = XIANGQI_THEMES[themeKey] ?? XIANGQI_THEMES.wood
   const face = pieceFace(theme.pieceBg)
@@ -206,7 +211,38 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
   const [selected, setSelected] = useState<Square | null>(null)
   const [inspectEnemy, setInspectEnemy] = useState<string | null>(null)
   const [showFireNet, setShowFireNet] = useState(false)
+  // 耳语条里当前关注的引擎线路；悬停/点击切换箭头。
+  const [hoveredLineIdx, setHoveredLineIdx] = useState(0)
   const board = view.board ?? []
+
+  // ---- 服务端引擎线路：只接受合法 UCI，优先于本地推荐 ----
+  const engineLines = useMemo(() => {
+    if (!assistEnabled || !canMove || !engineHint?.lines?.length) return []
+    const seen = new Set<string>()
+    return engineHint.lines
+      .map((line) => {
+        const raw = line.uci ?? (typeof line.action?.uci === "string" ? line.action.uci : "")
+        const from = parseXiangqiSquare(raw.slice(0, 2))
+        const to = parseXiangqiSquare(raw.slice(2, 4))
+        return { line, uci: raw, from, to }
+      })
+      .filter((entry) => {
+        if (!entry.from || !entry.to || seen.has(entry.uci)) return false
+        seen.add(entry.uci)
+        return legal.length === 0 || legal.includes(entry.uci)
+      })
+      .slice(0, 3)
+  }, [assistEnabled, canMove, engineHint, legal])
+  const activeLineIdx = engineLines.length > 0 ? Math.min(hoveredLineIdx, engineLines.length - 1) : 0
+  const activeLine = engineLines[activeLineIdx]
+  // 对策：对方最强的应手（虚线箭头）。
+  const ponderMove = useMemo(() => {
+    const ponder = activeLine?.line.ponder
+    if (!ponder || ponder.length < 4) return null
+    const from = parseXiangqiSquare(ponder.slice(0, 2))
+    const to = parseXiangqiSquare(ponder.slice(2, 4))
+    return from && to ? { from, to } : null
+  }, [activeLine])
 
   // ---- 落子动效：首帧 / 重连只建基线 ----
   const animRef = useRef<{ moves: number; pieces: number; inCheck: boolean } | null>(null)
@@ -354,6 +390,12 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
           <marker id="xq-assist-arrow-head" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3.6" markerHeight="3.6" orient="auto-start-reverse">
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#10b981" />
           </marker>
+          <marker id="xq-assist-arrow-head-2" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3.6" markerHeight="3.6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399" opacity="0.6" />
+          </marker>
+          <marker id="xq-ponder-head" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3.6" markerHeight="3.6" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#f97316" />
+          </marker>
         </defs>
         <rect x={0} y={0} width={WIDTH} height={HEIGHT} rx={1.5} fill={theme.board} />
         <Grid flipped={flipped} theme={theme} />
@@ -442,8 +484,52 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
           )
         })()}
 
-        {/* 战术推荐箭头 */}
-        {analysis && canMove && analysis.recommendations[0] && (() => {
+        {/* 战术推荐箭头：有引擎线路时画主/次箭头 + 对策虚线，否则退回本地分析 */}
+        {assistEnabled && canMove && engineLines.length > 0 && (
+          <g className="pointer-events-none">
+            {engineLines.map((entry, i) => {
+              const a = point(entry.from!.file, entry.from!.rank, flipped)
+              const b = point(entry.to!.file, entry.to!.rank, flipped)
+              const primary = i === activeLineIdx
+              return (
+                <line
+                  key={`engine-${i}-${entry.uci}`}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={primary ? "#10b981" : "#34d399"}
+                  strokeWidth={primary ? 1.3 : 0.9}
+                  strokeOpacity={primary ? 0.9 : 0.4}
+                  strokeLinecap="round"
+                  markerEnd={`url(#${primary ? "xq-assist-arrow-head" : "xq-assist-arrow-head-2"})`}
+                  data-assist="arrow"
+                  data-assist-primary={primary ? "true" : "false"}
+                />
+              )
+            })}
+            {ponderMove && (() => {
+              const a = point(ponderMove.from.file, ponderMove.from.rank, flipped)
+              const b = point(ponderMove.to.file, ponderMove.to.rank, flipped)
+              return (
+                <line
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke="#f97316"
+                  strokeWidth={1}
+                  strokeOpacity={0.85}
+                  strokeDasharray="2 1.5"
+                  strokeLinecap="round"
+                  markerEnd="url(#xq-ponder-head)"
+                  data-assist="ponder-arrow"
+                />
+              )
+            })()}
+          </g>
+        )}
+        {assistEnabled && canMove && engineLines.length === 0 && analysis && analysis.recommendations[0] && (() => {
           const rec = analysis.recommendations[0]
           const from = parseXiangqiSquare(rec.from)
           const to = parseXiangqiSquare(rec.to)
@@ -478,9 +564,34 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
       )}
 
       {/* 战术耳语条 */}
-      {assistEnabled && analysis && (
+      {assistEnabled && (analysis || engineLines.length > 0 || hintLoading) && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-full border border-emerald-200/70 bg-emerald-50/70 px-3 py-1.5 text-[11px] text-emerald-900" data-assist="whisper">
-          {analysis.recommendations.length > 0 ? (
+          <EngineBadge engine={engineHint?.engine} depth={engineHint?.depth} loading={hintLoading && engineLines.length === 0} />
+          {engineLines.length > 0 ? (
+            <span className="flex flex-wrap items-center gap-1">
+              {engineLines.slice(0, 3).map((entry, i) => {
+                const active = i === activeLineIdx
+                return (
+                  <button
+                    key={entry.uci}
+                    type="button"
+                    onMouseEnter={() => setHoveredLineIdx(i)}
+                    onFocus={() => setHoveredLineIdx(i)}
+                    onClick={() => {
+                      setHoveredLineIdx(i)
+                      if (entry.from) setSelected(entry.from)
+                    }}
+                    aria-pressed={active}
+                    className={`rounded px-1.5 py-0.5 font-mono transition ${active ? "bg-emerald-700 text-white shadow" : "hover:bg-emerald-100"}`}
+                  >
+                    {entry.line.label || `${entry.uci.slice(0, 2)}→${entry.uci.slice(2, 4)}`}
+                    <span className={`ml-1 font-sans ${active ? "text-emerald-100" : "text-emerald-800/75"}`}>{hintScoreText(entry.line)}</span>
+                  </button>
+                )
+              })}
+              {activeLine?.line.ponder && <span className="rounded-full bg-orange-100 px-2 py-0.5 font-mono text-orange-800">对策 {activeLine.line.ponder.slice(0, 2)}→{activeLine.line.ponder.slice(2, 4)}</span>}
+            </span>
+          ) : analysis && analysis.recommendations.length > 0 ? (
             <span className="truncate">
               推荐：
               {analysis.recommendations.slice(0, 3).map((rec, i) => (
@@ -501,7 +612,7 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit }
           ) : (
             <span className="text-emerald-800/70">暂无可执行的走法</span>
           )}
-          {analysis.myThreatenedPieces.size > 0 && (
+          {analysis && analysis.myThreatenedPieces.size > 0 && (
             <span className="rounded-full bg-rose-100 px-2 py-0.5 font-medium text-rose-800">⚠ {analysis.myThreatenedPieces.size} 子受威胁</span>
           )}
           <button

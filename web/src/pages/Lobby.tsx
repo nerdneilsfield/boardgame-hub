@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { createRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
-import type { GameId, GuandanConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
+import type { DoudizhuConfig, GameId, GuandanConfig, HoldemConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
 import { Button } from "../components/Button"
 import { PrefsToolbar } from "../components/PrefsToolbar"
@@ -11,12 +11,16 @@ export const GAME_LABELS: Record<GameId, string> = {
   chess: "国际象棋",
   xiangqi: "中国象棋",
   guandan: "掼蛋",
+  doudizhu: "斗地主",
+  texas_holdem: "德州扑克",
 }
 
 const GAME_BADGES: Record<GameId, { short: string; className: string }> = {
   chess: { short: "国象", className: "bg-amber-100 text-amber-900" },
   xiangqi: { short: "象棋", className: "bg-red-100 text-red-800" },
   guandan: { short: "掼蛋", className: "bg-emerald-100 text-emerald-800" },
+  doudizhu: { short: "斗地主", className: "bg-orange-100 text-orange-800 ring-1 ring-inset ring-orange-300/70" },
+  texas_holdem: { short: "德扑", className: "bg-indigo-100 text-indigo-800 ring-1 ring-inset ring-indigo-300/70" },
 }
 
 const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
@@ -37,6 +41,9 @@ const REASON_LABELS: Record<string, string> = {
   seventy_five_move_rule: "七十五回合和棋",
   insufficient_material: "子力不足和棋",
   guandan_win: "掼蛋完赛",
+  landlord_win: "地主获胜",
+  peasants_win: "农民获胜",
+  holdem_win: "德扑夺冠",
   aborted: "中止",
 }
 
@@ -89,17 +96,12 @@ type ShuffleMode = "standard" | "riffle" | "no_shuffle"
 type PassAMode = "standard" | "three_fail_reset" | "any_head"
 type ReturnMaxRank = 10 | 14
 
-/** 发送给 POST /api/rooms 的掼蛋规则；与 GuandanConfig 的扩展字段一一对应。 */
-interface GuandanSetup {
+/** 发送给 POST /api/rooms 的掼蛋规则：共享契约字段加上预设名。 */
+type GuandanSetup = Required<GuandanConfig> & {
   preset: GuandanPreset
-  roundsMode: GuandanConfig["roundsMode"]
-  startLevel: number
   shuffleMode: ShuffleMode
-  tributeEnabled: boolean
   returnMaxRank: ReturnMaxRank
-  wildcardEnabled: boolean
   passAMode: PassAMode
-  mustPlayLevels: number[]
   firstLeadMode: "random" | "seat0"
 }
 
@@ -205,6 +207,35 @@ function patchSetup(prev: GuandanSetup, patch: Partial<GuandanSetup>): GuandanSe
   const next: GuandanSetup = { ...prev, ...patch, preset: "custom" }
   return { ...next, preset: detectPreset(next) }
 }
+
+/* ---------- 斗地主 / 德州扑克 创建配置 ---------- */
+
+type DoudizhuSetup = Required<DoudizhuConfig>
+
+/** 斗地主只开放随机首家叫分。 */
+const defaultDoudizhu = (): DoudizhuSetup => ({ shuffleMode: "standard", firstBidMode: "random" })
+
+const DOUDIZHU_SHUFFLE_DEFS: { id: DoudizhuSetup["shuffleMode"]; label: string; hint: string; emoji?: string }[] = [
+  { id: "standard", label: "标准随机", hint: "完全均匀洗牌" },
+  { id: "no_shuffle", label: "不洗牌 · 炸弹场", hint: "牌型成团，高概率摸到炸弹与王炸", emoji: "🔥" },
+]
+
+/** 发送给 POST /api/rooms 的德州扑克规则。 */
+type HoldemSetup = Required<HoldemConfig>
+
+const STACK_DEFS: { stack: number; label: string }[] = [
+  { stack: 500, label: "500（快速）" },
+  { stack: 1000, label: "1,000（标准）" },
+  { stack: 2000, label: "2,000（深筹）" },
+]
+
+const BLIND_DEFS: { id: string; smallBlind: number; bigBlind: number }[] = [
+  { id: "10/20", smallBlind: 10, bigBlind: 20 },
+  { id: "25/50", smallBlind: 25, bigBlind: 50 },
+  { id: "50/100", smallBlind: 50, bigBlind: 100 },
+]
+
+const defaultHoldem = (): HoldemSetup => ({ startingStack: 1000, smallBlind: 10, bigBlind: 20, blindEscalation: false })
 
 /* ---------- 视觉组件 ---------- */
 
@@ -326,6 +357,117 @@ function GuandanEmblem() {
   )
 }
 
+/** 斗地主：鎏金皇冠下扇开的大王、小王与 2。 */
+function DoudizhuEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <defs>
+        <linearGradient id="emb-crown" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fef3c7" />
+          <stop offset="1" stopColor="#d97706" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="40" cy="44" rx="23" ry="3" fill="#000" opacity="0.25" />
+      <g transform="rotate(-18 24 36)">
+        <rect x="14" y="18" width="17" height="24" rx="2.5" fill="#fffbeb" stroke="#b45309" strokeWidth="0.9" />
+        <text x="22.5" y="25" textAnchor="middle" fontSize="5.5" fontWeight="700" fill="#b91c1c">
+          小王
+        </text>
+        <text x="22.5" y="38" textAnchor="middle" fontSize="12" fill="#b91c1c">
+          ♛
+        </text>
+      </g>
+      <g transform="rotate(0 40 36)">
+        <rect x="31.5" y="15" width="17" height="27" rx="2.5" fill="#fffbeb" stroke="#b45309" strokeWidth="0.9" />
+        <text x="40" y="22" textAnchor="middle" fontSize="5.5" fontWeight="700" fill="#b91c1c">
+          大王
+        </text>
+        <text x="40" y="36" textAnchor="middle" fontSize="13" fill="#b91c1c">
+          ♚
+        </text>
+      </g>
+      <g transform="rotate(18 56 36)">
+        <rect x="49" y="18" width="17" height="24" rx="2.5" fill="#fff" stroke="#b45309" strokeWidth="0.9" />
+        <text x="57.5" y="30.5" textAnchor="middle" fontSize="13" fontWeight="700" fill="#111827">
+          2
+        </text>
+        <text x="57.5" y="40" textAnchor="middle" fontSize="9" fill="#dc2626">
+          ♦
+        </text>
+      </g>
+      <g>
+        <path d="M31 14 32.6 5.5 37 9.5 40 3.5 43 9.5 47.4 5.5 49 14Z" fill="url(#emb-crown)" stroke="#78350f" strokeWidth="0.7" strokeLinejoin="round" />
+        <rect x="31.4" y="14.4" width="17.2" height="2.4" rx="0.9" fill="url(#emb-crown)" stroke="#78350f" strokeWidth="0.6" />
+        <circle cx="32.6" cy="5" r="1.2" fill="#fef3c7" />
+        <circle cx="40" cy="3" r="1.2" fill="#fef3c7" />
+        <circle cx="47.4" cy="5" r="1.2" fill="#fef3c7" />
+      </g>
+    </svg>
+  )
+}
+
+/** 德州扑克：鎏金筹码与扇开的黑桃 A、K 底牌。 */
+function HoldemEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <defs>
+        <linearGradient id="emb-chip-gold" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fde68a" />
+          <stop offset="1" stopColor="#b45309" />
+        </linearGradient>
+        <radialGradient id="emb-chip-ivory" cx="40%" cy="35%" r="70%">
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset="1" stopColor="#e7e5e4" />
+        </radialGradient>
+      </defs>
+      <ellipse cx="41" cy="44" rx="24" ry="3" fill="#000" opacity="0.25" />
+      <g transform="rotate(-12 26 36)">
+        <rect x="17" y="12" width="18" height="26" rx="2.5" fill="#fff" stroke="#1e3a8a" strokeWidth="0.9" />
+        <text x="21.5" y="21.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="#0f172a">
+          A
+        </text>
+        <text x="21.5" y="27" textAnchor="middle" fontSize="7" fill="#0f172a">
+          ♠
+        </text>
+        <text x="30.5" y="35.5" textAnchor="middle" fontSize="14" fill="#0f172a">
+          ♠
+        </text>
+      </g>
+      <g transform="rotate(10 48 36)">
+        <rect x="39" y="12" width="18" height="26" rx="2.5" fill="#fff" stroke="#1e3a8a" strokeWidth="0.9" />
+        <text x="43.5" y="21.5" textAnchor="middle" fontSize="9" fontWeight="700" fill="#0f172a">
+          K
+        </text>
+        <text x="43.5" y="27" textAnchor="middle" fontSize="7" fill="#0f172a">
+          ♠
+        </text>
+        <text x="52.5" y="35.5" textAnchor="middle" fontSize="14" fill="#0f172a">
+          ♠
+        </text>
+      </g>
+      <g transform="translate(62 29)">
+        <ellipse cx="0" cy="10" rx="12" ry="3.4" fill="#78350f" />
+        <rect x="-12" y="0" width="24" height="10" rx="1.6" fill="url(#emb-chip-gold)" stroke="#78350f" strokeWidth="0.7" />
+        <ellipse cx="0" cy="0" rx="12" ry="4.6" fill="#fffbeb" stroke="#78350f" strokeWidth="0.7" />
+        <path
+          d="M-12 0a12 4.6 0 0 0 24 0v10a12 3.4 0 0 1-24 0Z"
+          fill="url(#emb-chip-gold)"
+          stroke="#78350f"
+          strokeWidth="0.7"
+        />
+        {[-9, -4.5, 0, 4.5, 9].map((x) => (
+          <rect key={x} x={x - 1.1} y={3.2} width="2.2" height="4.6" rx="0.6" fill="#fffbeb" opacity="0.9" />
+        ))}
+        <ellipse cx="0" cy="0" rx="12" ry="4.6" fill="url(#emb-chip-ivory)" stroke="#78350f" strokeWidth="0.8" />
+        <ellipse cx="0" cy="0" rx="8.4" ry="3.1" fill="none" stroke="#b45309" strokeWidth="0.8" strokeDasharray="2.2 1.6" />
+        <text x="0" y="0" textAnchor="middle" dominantBaseline="central" fontSize="5.4" fontWeight="700" fill="#78350f">
+          500
+        </text>
+      </g>
+    </svg>
+  )
+}
+
 const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => ReactNode; banner: string; glow: string }[] = [
   {
     id: "chess",
@@ -350,6 +492,22 @@ const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => Re
     emblem: GuandanEmblem,
     banner: "from-emerald-900 via-emerald-800 to-stone-900",
     glow: "ring-amber-400",
+  },
+  {
+    id: "doudizhu",
+    title: "斗地主",
+    tagline: "三人叫分对抗 · 炸弹与王炸",
+    emblem: DoudizhuEmblem,
+    banner: "from-amber-800 via-orange-800 to-red-900",
+    glow: "ring-orange-400",
+  },
+  {
+    id: "texas_holdem",
+    title: "德州扑克",
+    tagline: "2–6人无限注 · 边池与心理博弈",
+    emblem: HoldemEmblem,
+    banner: "from-slate-900 via-blue-900 to-indigo-950",
+    glow: "ring-sky-400",
   },
 ]
 
@@ -392,6 +550,8 @@ export function Lobby() {
   const [gameId, setGameId] = useState<GameId>("chess")
   const [guandan, setGuandan] = useState<GuandanSetup>(() => fromPreset("standard"))
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [doudizhu, setDoudizhu] = useState<DoudizhuSetup>(defaultDoudizhu)
+  const [holdem, setHoldem] = useState<HoldemSetup>(defaultHoldem)
   const [timeControl, setTimeControl] = useState<TimeControl | null>(PRESETS[0]!.value)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -433,12 +593,10 @@ export function Lobby() {
   }, [])
 
   const buildRequest = () => {
-    if (gameId !== "guandan") {
-      return { gameId, config: undefined, timeControl }
-    }
-    // 字段与 GuandanConfig 扩展一一对应；types.ts 更新前先以兼容方式传入。
-    const config: GuandanConfig & Omit<GuandanSetup, "roundsMode"> = guandan
-    return { gameId, config, timeControl: null }
+    if (gameId === "guandan") return { gameId, config: guandan, timeControl: null }
+    if (gameId === "doudizhu") return { gameId, config: doudizhu, timeControl: null }
+    if (gameId === "texas_holdem") return { gameId, config: holdem, timeControl: null }
+    return { gameId, config: undefined, timeControl }
   }
 
   const handleCreate = async () => {
@@ -530,7 +688,7 @@ export function Lobby() {
       {/* 游戏选择 */}
       <section className="mb-8">
         <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           {GAME_CARDS.map((card) => {
             const selected = card.id === gameId
             return (
@@ -546,7 +704,7 @@ export function Lobby() {
                   onClick={() => setGameId(card.id)}
                   className="flex flex-1 flex-col text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
                 >
-                  <div className={`relative bg-gradient-to-br ${card.banner} px-4 pb-10 pt-5`}>
+                  <div className={`relative bg-gradient-to-br ${card.banner} px-4 py-5`}>
                     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_80%_20%,rgba(255,255,255,0.14),transparent_50%)]" aria-hidden="true" />
                     <div className="relative flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
                       <card.emblem />
@@ -557,9 +715,9 @@ export function Lobby() {
                       </span>
                     )}
                   </div>
-                  <div className="-mt-6 flex flex-1 flex-col px-4 pb-2 pt-0">
+                  <div className="flex flex-1 flex-col px-4 pb-2 pt-3">
                     <h3 className="text-lg font-bold text-gray-900">{card.title}</h3>
-                    <p className="mt-1 flex-1 text-sm text-gray-600">{card.tagline}</p>
+                    <p className="mt-1 flex-1 text-sm text-gray-600 lg:text-[13px]">{card.tagline}</p>
                   </div>
                 </button>
                 <div className="px-4 pb-4">
@@ -588,30 +746,66 @@ export function Lobby() {
           </button>
         </div>
 
-        {gameId !== "guandan" ? (
-          <div>
-            <p className="mb-2 text-sm font-medium text-gray-700">时间控制</p>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              {PRESETS.map((p) => {
-                const active = sameTimeControl(timeControl, p.value)
-                return (
-                  <button
-                    key={p.label}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setTimeControl(p.value)}
-                    className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.98] ${
-                      active ? "border-amber-500 bg-amber-50 shadow-sm ring-1 ring-amber-400/60" : "border-gray-300/90 bg-white/90 hover:border-amber-400/70 hover:bg-amber-50/50"
-                    }`}
+        {gameId === "doudizhu" ? (
+          <div className="space-y-5">
+            <p className="max-w-3xl text-sm leading-6 text-gray-600">
+              3 人局，每人 17 张 + 3 张底牌，随机首家叫分（1/2/3 分），叫分最高者当地主并收底牌；炸弹、王炸与春天均翻倍。
+            </p>
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">洗牌模式</p>
+              <div className="flex flex-wrap gap-2">
+                {DOUDIZHU_SHUFFLE_DEFS.map((opt) => (
+                  <Pill
+                    key={opt.id}
+                    active={doudizhu.shuffleMode === opt.id}
+                    onClick={() => setDoudizhu((prev) => ({ ...prev, shuffleMode: opt.id }))}
+                    title={opt.hint}
                   >
-                    <div className={`text-sm font-semibold ${active ? "text-amber-900" : "text-gray-900"}`}>{p.label}</div>
-                    <div className="text-xs text-gray-500">{p.hint}</div>
-                  </button>
-                )
-              })}
+                    {opt.emoji && <span className="mr-1">{opt.emoji}</span>}
+                    {opt.label}
+                    <span className="ml-1.5 hidden text-xs font-normal text-gray-500 sm:inline">{opt.hint}</span>
+                  </Pill>
+                ))}
+              </div>
             </div>
           </div>
-        ) : (
+        ) : gameId === "texas_holdem" ? (
+          <div className="space-y-5">
+            <p className="max-w-3xl text-sm leading-6 text-gray-600">
+              2–6 人任意入座开局（支持 2 人单挑或人机混排），自动处理主池与多级边池。
+            </p>
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">起始筹码</p>
+              <div className="flex flex-wrap gap-2">
+                {STACK_DEFS.map((opt) => (
+                  <Pill key={opt.stack} active={holdem.startingStack === opt.stack} onClick={() => setHoldem((prev) => ({ ...prev, startingStack: opt.stack }))}>
+                    {opt.label}
+                  </Pill>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">盲注档位</p>
+              <div className="flex flex-wrap gap-2">
+                {BLIND_DEFS.map((opt) => (
+                  <Pill
+                    key={opt.id}
+                    active={holdem.smallBlind === opt.smallBlind && holdem.bigBlind === opt.bigBlind}
+                    onClick={() => setHoldem((prev) => ({ ...prev, smallBlind: opt.smallBlind, bigBlind: opt.bigBlind }))}
+                  >
+                    {opt.id}
+                  </Pill>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">涨盲</p>
+              <Pill active={holdem.blindEscalation} onClick={() => setHoldem((prev) => ({ ...prev, blindEscalation: !prev.blindEscalation }))}>
+                每 6 手盲注翻倍
+              </Pill>
+            </div>
+          </div>
+        ) : gameId === "guandan" ? (
           <div className="space-y-6">
             {/* 预设 */}
             <div>
@@ -794,6 +988,29 @@ export function Lobby() {
               )}
             </div>
           </div>
+        ) : (
+          <div>
+            <p className="mb-2 text-sm font-medium text-gray-700">时间控制</p>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {PRESETS.map((p) => {
+                const active = sameTimeControl(timeControl, p.value)
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTimeControl(p.value)}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.98] ${
+                      active ? "border-amber-500 bg-amber-50 shadow-sm ring-1 ring-amber-400/60" : "border-gray-300/90 bg-white/90 hover:border-amber-400/70 hover:bg-amber-50/50"
+                    }`}
+                  >
+                    <div className={`text-sm font-semibold ${active ? "text-amber-900" : "text-gray-900"}`}>{p.label}</div>
+                    <div className="text-xs text-gray-500">{p.hint}</div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         )}
 
         {createError && <p className="mt-3 text-sm text-red-600">{createError}</p>}
@@ -804,6 +1021,12 @@ export function Lobby() {
           {gameId === "guandan" && (
             <span className="text-xs text-gray-500">
               {guandan.preset === "custom" ? "自定义" : PRESET_DEFS[guandan.preset].label} · {SHUFFLE_DEFS.find((s) => s.id === guandan.shuffleMode)?.label} · 起打 {rankName(guandan.startLevel)}
+            </span>
+          )}
+          {gameId === "doudizhu" && <span className="text-xs text-gray-500">3 人 · 17 张 + 3 底牌 · {DOUDIZHU_SHUFFLE_DEFS.find((s) => s.id === doudizhu.shuffleMode)?.label}</span>}
+          {gameId === "texas_holdem" && (
+            <span className="text-xs text-gray-500">
+              2–6 人 · {holdem.startingStack.toLocaleString("en-US")} 筹码 · 盲注 {holdem.smallBlind}/{holdem.bigBlind} · {holdem.blindEscalation ? "每 6 手涨盲" : "不涨盲"}
             </span>
           )}
         </div>

@@ -2,13 +2,17 @@ import { useEffect, useState, type ReactNode } from "react"
 import type { GameId } from "../net/types"
 import { navigate } from "../pages/Lobby"
 import { ChessGuide } from "./ChessGuide"
+import { DoudizhuGuide } from "./DoudizhuGuide"
 import { GuandanGuide } from "./GuandanGuide"
+import { HoldemGuide } from "./HoldemGuide"
 import { XiangqiGuide } from "./XiangqiGuide"
 
 export const LEARN_GAMES: { id: GameId; label: string }[] = [
   { id: "chess", label: "国际象棋" },
   { id: "xiangqi", label: "中国象棋" },
   { id: "guandan", label: "掼蛋" },
+  { id: "doudizhu", label: "斗地主" },
+  { id: "texas_holdem", label: "德州扑克" },
 ]
 
 /** 可折叠的小节标题；compact 时字号与间距更紧凑。 */
@@ -154,6 +158,8 @@ export function LearnContent({
       {tab === "chess" && <ChessGuide compact={compact} />}
       {tab === "xiangqi" && <XiangqiGuide compact={compact} />}
       {tab === "guandan" && <GuandanGuide compact={compact} />}
+      {tab === "doudizhu" && <DoudizhuGuide compact={compact} />}
+      {tab === "texas_holdem" && <HoldemGuide compact={compact} />}
 
       {!compact && (
         <div className="mt-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50 p-4">

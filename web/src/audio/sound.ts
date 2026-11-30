@@ -16,6 +16,9 @@ export type SoundKind =
   | "game_win"
   | "game_lose"
   | "game_draw"
+  | "chip_bet"
+  | "chip_allin"
+  | "card_flip"
 
 let ctx: AudioContext | null = null
 
@@ -67,11 +70,16 @@ interface Noise {
   cutoff?: number
   /** 截止频率滑向的目标。 */
   sweep?: number
+  /** 带通品质因数；筹码脆响用较高的 Q 值收窄频带。 */
+  q?: number
 }
 
 interface Recipe {
-  voices: Voice[]
+  voices?: Voice[]
+  /** 单个噪声层（旧配方沿用）。 */
   noise?: Noise
+  /** 多个噪声层，用于连续敲击（筹码叠落等）。 */
+  noises?: Noise[]
 }
 
 const RECIPES: Record<SoundKind, Recipe> = {
@@ -180,6 +188,33 @@ const RECIPES: Record<SoundKind, Recipe> = {
       { freq: 880, duration: 0.34, type: "sine", gain: 0.2, decay: true },
     ],
   },
+  // 陶瓷筹码轻叩：两声高频窄带脆响，间隔 22ms。
+  chip_bet: {
+    noises: [
+      { at: 0, duration: 0.012, gain: 0.5, filter: "bandpass", cutoff: 2400, q: 9 },
+      { at: 0.022, duration: 0.012, gain: 0.4, filter: "bandpass", cutoff: 3600, q: 11 },
+    ],
+  },
+  // 全下：五声筹码叠落 + 深沉的绒布闷响。
+  chip_allin: {
+    voices: [
+      { freq: 96, duration: 0.34, gain: 0.55, glide: 38, decay: true },
+      { freq: 61, at: 0.02, duration: 0.26, gain: 0.4, decay: true },
+    ],
+    noises: [
+      { at: 0, duration: 0.012, gain: 0.5, filter: "bandpass", cutoff: 2400, q: 9 },
+      { at: 0.04, duration: 0.012, gain: 0.48, filter: "bandpass", cutoff: 3100, q: 10 },
+      { at: 0.08, duration: 0.012, gain: 0.46, filter: "bandpass", cutoff: 2700, q: 9 },
+      { at: 0.12, duration: 0.012, gain: 0.44, filter: "bandpass", cutoff: 3500, q: 11 },
+      { at: 0.16, duration: 0.013, gain: 0.42, filter: "bandpass", cutoff: 2250, q: 9 },
+      { at: 0.2, duration: 0.16, gain: 0.32, filter: "lowpass", cutoff: 260, q: 0.7 },
+    ],
+  },
+  // 翻牌：短促的带通噪声由亮到暗扫过，像纸牌从指间滑出。
+  card_flip: {
+    voices: [{ freq: 940, duration: 0.04, type: "triangle", gain: 0.18, decay: true }],
+    noise: { duration: 0.07, gain: 0.34, filter: "bandpass", cutoff: 4200, sweep: 1600, q: 0.9 },
+  },
 }
 
 function scheduleVoice(ac: AudioContext, out: GainNode, voice: Voice, start: number): void {
@@ -217,6 +252,7 @@ function scheduleNoise(ac: AudioContext, out: GainNode, noise: Noise, start: num
   const filter = ac.createBiquadFilter()
   filter.type = noise.filter ?? "bandpass"
   filter.frequency.setValueAtTime(noise.cutoff ?? 1200, at)
+  filter.Q.setValueAtTime(noise.q ?? 1, at)
   if (noise.sweep !== undefined) {
     filter.frequency.exponentialRampToValueAtTime(Math.max(1, noise.sweep), at + noise.duration)
   }
@@ -239,8 +275,9 @@ function playRecipe(recipe: Recipe, volume: number, delaySeconds = 0): void {
     out.gain.value = Math.min(1, Math.max(0, volume))
     out.connect(audio.destination)
     const start = audio.currentTime + 0.01 + delaySeconds
-    for (const voice of recipe.voices) scheduleVoice(audio, out, voice, start)
+    for (const voice of recipe.voices ?? []) scheduleVoice(audio, out, voice, start)
     if (recipe.noise) scheduleNoise(audio, out, recipe.noise, start)
+    for (const noise of recipe.noises ?? []) scheduleNoise(audio, out, noise, start)
   } catch {
     // 任何 Audio 调度异常都不应冒泡到 UI。
   }
