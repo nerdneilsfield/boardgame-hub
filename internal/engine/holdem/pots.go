@@ -90,9 +90,15 @@ func settlePots(order []engine.SeatID, contributor map[engine.SeatID]int, folded
 			}
 		}
 		if len(winners) == 0 {
-			// Nobody can claim this tier (e.g. every eligible seat folded).
-			// Award it to the first non-folded seat still in the hand so chips
-			// never vanish.
+			// Nobody could be scored: a preflop fold-out has fewer than five
+			// cards per seat, so scores is empty. The seats eligible for this
+			// tier are still the right payees, and paying them keeps a fold
+			// winner from losing the pot to an unrelated seat.
+			winners = append(winners, pot.Eligible...)
+		}
+		if len(winners) == 0 {
+			// No seat was ever eligible for this tier; hand the chips to the
+			// first non-folded seat in order so they never vanish.
 			for _, seat := range order {
 				if !folded[seat] {
 					winners = append(winners, seat)

@@ -746,3 +746,108 @@ func TestBlindEscalation(t *testing.T) {
 		t.Fatalf("hand 13 blinds = %d/%d, want 40/80", smallBlind, bigBlind)
 	}
 }
+
+// Regression: an eliminated seat must never be resurrected by a fold pot.
+// settleShowdown and viewFor only copied s.Folded into the folded map, so a
+// seat that had busted in an earlier hand counted as "still in the hand". When
+// everyone folded preflop no seat had five cards, scoresFor returned nothing,
+// settlePots fell through to "first non-folded seat in order" and paid the pot
+// to that eliminated seat, giving it chips back.
+func TestEliminatedSeatNeverWinsFoldPot(t *testing.T) {
+	cfg := RuleConfig{StartingStack: 1000, SmallBlind: 5, BigBlind: 10}
+	r, s := startMatch(t, 3, "eliminated-fold", cfg)
+
+	// Hand 1 settles by folds so the hand number and dealer advance normally.
+	utg := s.Seats[s.Turn]
+	s2 := apply(t, r, s, utg, action{Type: "fold"})
+	sb := s2.Seats[s2.SmallBlindIdx]
+	s3 := apply(t, r, s2, sb, action{Type: "fold"})
+	if s3.Phase != phaseShowdown {
+		t.Fatalf("hand 1 must settle, got %q", s3.Phase)
+	}
+
+	// Mirror the engine's own bust bookkeeping: settleShowdown marks a seat
+	// eliminated as soon as its stack reaches zero.
+	s3.Stacks[0] = 0
+	s3.Eliminated[0] = true
+	chipsAfterBust := s3.TotalChips()
+
+	// Any live seat may start hand 2.
+	var starter engine.SeatID
+	for i, seat := range s3.Seats {
+		if s3.Stacks[i] > 0 {
+			starter = seat
+			break
+		}
+	}
+	s4 := apply(t, r, s3, starter, action{Type: "next_hand"})
+	if s4.HandNumber != 2 {
+		t.Fatalf("hand number = %d, want 2", s4.HandNumber)
+	}
+	if !s4.Eliminated[0] || s4.Stacks[0] != 0 {
+		t.Fatalf("seat 0 was revived before the hand: eliminated=%v stack=%d", s4.Eliminated[0], s4.Stacks[0])
+	}
+	if got := len(s4.Hole[0]); got != 0 {
+		t.Fatalf("eliminated seat was dealt %d hole cards", got)
+	}
+	potSize := s4.potTotal()
+
+	// Fold the hand down to seat 2, keeping seat 2 in with the cheapest action.
+	cur := s4
+	for step := 0; step < 8 && cur.Phase != phaseShowdown && cur.Phase != phaseFinished; step++ {
+		seat := cur.Seats[cur.Turn]
+		if seat == "s2" {
+			if hintsFor(t, r, cur, seat).CanCheck {
+				cur = apply(t, r, cur, seat, action{Type: "check"})
+			} else {
+				cur = apply(t, r, cur, seat, action{Type: "call"})
+			}
+			continue
+		}
+		cur = apply(t, r, cur, seat, action{Type: "fold"})
+	}
+	if cur.Phase != phaseShowdown {
+		t.Fatalf("hand 2 must settle by folds, got %q", cur.Phase)
+	}
+	if cur.Showdown == nil || !cur.Showdown.WinByFold {
+		t.Fatal("expected a win by folds")
+	}
+	if !cur.Eliminated[0] || cur.Stacks[0] != 0 {
+		t.Fatalf("fold pot resurrected seat 0: eliminated=%v stack=%d", cur.Eliminated[0], cur.Stacks[0])
+	}
+	if potSize == 0 {
+		t.Fatal("fixture produced an empty pot")
+	}
+	// Seat 2 may have matched a blind on the way, so measure from the chips it
+	// held before the hand and add back the pot it just collected.
+	finalPot := cur.potTotal()
+	startStack := s4.Stacks[2] + s4.TotalBet[2]
+	want := startStack - cur.TotalBet[2] + finalPot
+	if got := cur.Stacks[2]; got != want {
+		t.Fatalf("seat 2 stack = %d, want %d (start %d, invested %d, pot %d)", got, want, startStack, cur.TotalBet[2], finalPot)
+	}
+	if len(cur.Showdown.Winners) != 1 || cur.Showdown.Winners[0].Seat != "s2" || cur.Showdown.Winners[0].Amount != finalPot {
+		t.Fatalf("winners = %+v, want seat s2 taking the whole pot of %d", cur.Showdown.Winners, finalPot)
+	}
+	if cur.TotalChips() != chipsAfterBust {
+		t.Fatalf("chips after fold pot = %d, want %d", cur.TotalChips(), chipsAfterBust)
+	}
+}
+
+// settlePots must pay a tier to its eligible seats even when no seat has a
+// score, instead of hunting for an arbitrary non-folded seat.
+func TestSettlePotsPaysEligibleSeatWithoutScores(t *testing.T) {
+	order := []engine.SeatID{"s0", "s1", "s2"}
+	contrib := map[engine.SeatID]int{"s1": 10, "s2": 20}
+	// s0 busted earlier, so it is absent from the contributions but still in
+	// the order and is NOT flagged folded (it was never dealt in). s1 folded
+	// preflop, so s2 is the only seat eligible for the pot.
+	folded := map[engine.SeatID]bool{"s1": true}
+	set := settlePots(order, contrib, folded, "s0", handScores{})
+	if got := set.Awards["s2"]; got != 30 {
+		t.Fatalf("s2 award = %d, want 30 (full pot)", got)
+	}
+	if got := set.Awards["s0"] + set.Awards["s1"]; got != 0 {
+		t.Fatalf("folded or eliminated seats were paid: %v", set.Awards)
+	}
+}

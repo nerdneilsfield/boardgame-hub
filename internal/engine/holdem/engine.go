@@ -520,7 +520,9 @@ func (s *state) settleShowdown(winByFold bool) {
 	folded := make(map[engine.SeatID]bool, len(s.Seats))
 	contrib := make(map[engine.SeatID]int, len(s.Seats))
 	for i, seat := range s.Seats {
-		folded[seat] = s.Folded[i]
+		// An eliminated seat was never dealt into this hand: it must count as
+		// folded, otherwise the fold-pot fallback can pay it chips back.
+		folded[seat] = s.Folded[i] || s.Eliminated[i]
 		contrib[seat] = s.TotalBet[i]
 	}
 
@@ -908,7 +910,9 @@ func (s state) viewFor(viewer engine.SeatID) playerView {
 	folded := make(map[engine.SeatID]bool, len(s.Seats))
 	contrib := make(map[engine.SeatID]int, len(s.Seats))
 	for i, seat := range s.Seats {
-		folded[seat] = s.Folded[i]
+		// Eliminated seats are out of the hand, so the pot list never offers
+		// them as a possible winner.
+		folded[seat] = s.Folded[i] || s.Eliminated[i]
 		contrib[seat] = s.TotalBet[i]
 		v.HandCounts[seat] = len(s.Hole[i])
 		v.Players[seat] = seatPlayer{
