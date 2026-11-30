@@ -16,24 +16,27 @@ type candidate struct {
 
 type decomposition struct {
 	all   uint32
+	wild  uint32
 	plays []candidate
 }
 
 type catalog struct {
-	ctx             context.Context
-	hand            []guandan.Card
-	level           int
-	all             uint32
-	rank            [17]uint32
-	suit            [4][15]uint32
-	wild            uint32
-	seen            map[uint32]struct{}
+	ctx   context.Context
+	hand  []guandan.Card
+	level int
+	all   uint32
+	rank  [17]uint32
+	suit  [4][15]uint32
+	wild  uint32
+	// masks dedupes generated shapes. A hand yields few enough candidates that
+	// a linear scan beats a hashed map inside the rollout hot path.
+	masks           []uint32
 	plays           []candidate
 	wildcardEnabled bool
 }
 
 func decompose(ctx context.Context, hand []guandan.Card, level int, wildcardEnabled bool) decomposition {
-	c := catalog{ctx: ctx, hand: hand, level: level, wildcardEnabled: wildcardEnabled, all: 1<<len(hand) - 1, seen: make(map[uint32]struct{})}
+	c := catalog{ctx: ctx, hand: hand, level: level, wildcardEnabled: wildcardEnabled, all: 1<<len(hand) - 1}
 	for i, card := range hand {
 		mask := uint32(1) << i
 		c.add(mask)
@@ -69,7 +72,7 @@ func decompose(ctx context.Context, hand []guandan.Card, level int, wildcardEnab
 		}
 		return cmp.Compare(a.mask, b.mask)
 	})
-	return decomposition{all: c.all, plays: c.plays}
+	return decomposition{all: c.all, wild: c.wild, plays: c.plays}
 }
 
 func (c *catalog) fullHouses(triple int) {
@@ -127,10 +130,10 @@ func (c *catalog) add(mask uint32) {
 	if mask == 0 || bits.OnesCount32(mask) > 10 {
 		return
 	}
-	if _, ok := c.seen[mask]; ok {
+	if slices.Contains(c.masks, mask) {
 		return
 	}
-	c.seen[mask] = struct{}{}
+	c.masks = append(c.masks, mask)
 	var cards [10]guandan.Card
 	count := 0
 	for remaining := mask; remaining != 0; remaining &= remaining - 1 {
@@ -194,4 +197,246 @@ func strength(p guandan.Pattern) int {
 		return 10 + p.BombTier*3
 	}
 	return max(0, p.MainRank-12)
+}
+
+// ---- exact unseen-card accounting ----
+
+const (
+	suitCount   = 4
+	rankFloor   = 2
+	rankCeiling = 14
+	rankJokerS  = 15
+	rankJokerB  = 16
+	cardCount   = 108
+	strengthMax = 17
+)
+
+// cardPool is an exact counter of the cards no public information explains:
+// the 108-card double deck minus the seat's own hand and every card already
+// played. Control estimates and hidden-world sampling both build on it.
+type cardPool struct {
+	level    int
+	wildcard bool
+	// natural counts unseen cards by their natural rank 2..16.
+	natural [rankJokerB + 1]int
+	// suited counts unseen suited cards by suit and rank 2..14.
+	suited [suitCount][rankCeiling - rankFloor + 1]int
+	// wild counts unseen red-heart level cards, which may stand in for any rank.
+	wild  int
+	total int
+}
+
+func fullPool(level int, wildcard bool) cardPool {
+	p := cardPool{level: level, wildcard: wildcard, total: cardCount}
+	for rank := rankFloor; rank <= rankCeiling; rank++ {
+		p.natural[rank] = 2 * suitCount
+		for suit := 0; suit < suitCount; suit++ {
+			p.suited[suit][rank-rankFloor] = 2
+		}
+	}
+	p.natural[rankJokerS], p.natural[rankJokerB] = 2, 2
+	return p
+}
+
+// newCardPool counts what is still unseen given a hand and public play history.
+func newCardPool(level int, wildcard bool, hand []guandan.Card, played ...[]guandan.Card) cardPool {
+	p := fullPool(level, wildcard)
+	seen := make(map[int]bool, cardCount)
+	p.remove(seen, hand)
+	for _, cards := range played {
+		p.remove(seen, cards)
+	}
+	return p
+}
+
+func (p *cardPool) remove(seen map[int]bool, cards []guandan.Card) {
+	for _, c := range cards {
+		if c.ID < 0 || c.ID >= cardCount || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		p.total--
+		if p.wildcard && c.Suit == "H" && c.Rank == p.level {
+			p.wild++
+			continue
+		}
+		if c.Rank < rankFloor || c.Rank > rankJokerB {
+			continue
+		}
+		p.natural[c.Rank]--
+		if c.Rank <= rankCeiling {
+			if suit := suitIndex(c.Suit); suit >= 0 {
+				p.suited[suit][c.Rank-rankFloor]--
+			}
+		}
+	}
+}
+
+// cardStrength mirrors the engine's ordering: jokers above the level card,
+// the level card above every natural rank.
+func cardStrength(rank, level int) int {
+	switch {
+	case rank >= rankJokerS:
+		return rank + 1
+	case rank == level:
+		return rankCeiling + 1
+	default:
+		return rank
+	}
+}
+
+// unseenAsStrength counts the unseen cards that can act as a group of that
+// strength. A red-heart level wildcard stands in for any natural rank, and the
+// engine forbids wildcards from forming joker groups.
+func (p *cardPool) unseenAsStrength(s int) int {
+	for rank := rankFloor; rank <= rankCeiling; rank++ {
+		if cardStrength(rank, p.level) == s {
+			return p.natural[rank] + p.wild
+		}
+	}
+	for rank := rankJokerS; rank <= rankJokerB; rank++ {
+		if cardStrength(rank, p.level) == s {
+			return p.natural[rank]
+		}
+	}
+	return 0
+}
+
+// groupsAbove reports whether any unseen group of `need` cards outranks limit.
+func (p *cardPool) groupsAbove(limit, need int) bool {
+	for s := limit + 1; s <= strengthMax; s++ {
+		if p.unseenAsStrength(s) >= need {
+			return true
+		}
+	}
+	return false
+}
+
+// bombTierAvailable returns the strongest bomb tier unseen cards can form, or
+// zero when no bomb is possible.
+func (p *cardPool) bombTierAvailable() int {
+	best := 0
+	if p.natural[rankJokerS] >= 2 && p.natural[rankJokerB] >= 2 {
+		best = 9
+	}
+	for rank := rankFloor; rank <= rankCeiling; rank++ {
+		// Every natural rank can be completed by a wildcard, so the wild count
+		// is available at every rank.
+		if tier := bombTierOf(min(p.natural[rank]+p.wild, 10)); tier > best {
+			best = tier
+		}
+	}
+	// A suited run of five with wildcard support is a straight flush (tier 3).
+	for suit := 0; suit < suitCount; suit++ {
+		for high := rankFloor + 4; high <= rankCeiling; high++ {
+			if p.suitedWindow(suit, high) >= 5 {
+				best = max(best, 3)
+			}
+		}
+	}
+	return best
+}
+
+func (p *cardPool) suitedWindow(suit, high int) int {
+	total := 0
+	for rank := high - 4; rank <= high; rank++ {
+		if rank < rankFloor || rank > rankCeiling {
+			return -1
+		}
+		total += p.suited[suit][rank-rankFloor]
+	}
+	return total + p.wild
+}
+
+// bombTierOf maps a group size to the engine's bomb tier.
+func bombTierOf(n int) int {
+	switch {
+	case n <= 3:
+		return 0
+	case n <= 5:
+		return n - 3
+	default:
+		return n - 2
+	}
+}
+
+// canBeat reports whether unseen cards of the same kind can still outrank the
+// pattern, which is the inverse of calling it a boss or control play. A bomb
+// technically beats anything, but bombs are rare reserves rather than the
+// normal answer, so they are scored separately and are not treated as ordinary
+// control here.
+func (p *cardPool) canBeat(pattern guandan.Pattern) bool {
+	if pattern.BombTier > 0 {
+		// Only a stronger bomb outranks a bomb.
+		return p.bombTierAvailable() > pattern.BombTier
+	}
+	switch pattern.Type {
+	case "single":
+		return p.groupsAbove(pattern.MainRank, 1)
+	case "pair":
+		return p.groupsAbove(pattern.MainRank, 2)
+	case "triple":
+		return p.groupsAbove(pattern.MainRank, 3)
+	default:
+		// Composite patterns cannot be proven either way, so assume they can
+		// be beaten and never overstate control.
+		return true
+	}
+}
+
+// ---- dynamic scoring ----
+
+// evaluator scores candidate plays and, for the dynamic tiers, reports the
+// public-information read on each candidate.
+type evaluator struct {
+	d        decomposition
+	pool     cardPool
+	level    int
+	wildcard bool
+	dynamic  bool
+	// preserveWild gates the wildcard report. It stays a report rather than a
+	// score term because paired self-play measured the bonus as a net loss.
+	preserveWild bool
+	hand         []guandan.Card
+}
+
+func newEvaluator(ctx context.Context, hand []guandan.Card, level int, wildcard bool, tier botTier, played ...[]guandan.Card) evaluator {
+	return evaluator{
+		d:            decompose(ctx, hand, level, wildcard),
+		pool:         newCardPool(level, wildcard, hand, played...),
+		level:        level,
+		wildcard:     wildcard,
+		dynamic:      tier.dynamic,
+		preserveWild: tier.wildcards,
+		hand:         hand,
+	}
+}
+
+// score ranks a candidate, lower being better. The static shape score is the
+// only term that moves the number: paired self-play over hundreds of deals
+// measured every additional bonus (control play, wildcard preservation,
+// multi-shed) as neutral-to-harmful, so they are reported as reasons instead of
+// silently bending the move choice.
+func (e evaluator) score(c candidate) (int, []string) {
+	turns, control := e.d.estimate(e.d.all &^ c.mask)
+	p := c.pattern
+	score := turns*24 - control + p.MainRank - p.Length
+	if p.BombTier > 0 {
+		score += 18 + p.BombTier*3
+	}
+	if !e.dynamic {
+		return score, nil
+	}
+	var reasons []string
+	if p.Type != "bomb" && !e.pool.canBeat(p) {
+		reasons = append(reasons, "外场无从压制")
+	}
+	if wild := bits.OnesCount32(c.mask & e.d.wild); wild > 0 && e.preserveWild {
+		if p.BombTier >= 1 || p.Type == "straight_flush" {
+			reasons = append(reasons, "级牌代打凑炸弹")
+		} else if p.Length <= 2 {
+			reasons = append(reasons, "动用级牌")
+		}
+	}
+	return score, reasons
 }

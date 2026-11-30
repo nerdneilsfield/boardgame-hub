@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"math"
+	"math/rand/v2"
+	"os"
 	"slices"
 	"time"
 
@@ -22,16 +26,110 @@ func New() bot.Bot { return player{} }
 func (player) Name() string { return "象棋内置引擎" }
 
 func (player) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessage, error) {
-	depth := min(4, max(2, req.Level+1))
-	hints, err := search(ctx, req, depth, 1)
+	tier := max(1, min(5, req.Level))
+	hints, err := search(ctx, req, tierSettings(tier), 1)
 	if err != nil {
 		return nil, err
 	}
-	return hints.Lines[0].Action, nil
+	return pickMove(hints, tier, req), nil
 }
 
 func (player) Analyze(ctx context.Context, req bot.DecideRequest, multiPV int) (bot.HintResult, error) {
-	return search(ctx, req, 4, max(1, min(3, multiPV)))
+	// Tactical Assist is always the full-strength tier.
+	return search(ctx, req, tierSettings(5), max(1, min(3, multiPV)))
+}
+
+// settings is one calibrated tier: search depth, whether captures are extended
+// past the horizon, how wide the candidate list is, and how it is sampled.
+type settings struct {
+	depth   int
+	quiesce int
+	topK    int
+	window  int
+	lossCut int     // drop moves this far below the best; 0 disables the cut
+	mate    int     // drop moves at or below this score while safer moves remain
+	sample  float64 // softmax temperature in centipawns; 0 plays the best move
+}
+
+func tierSettings(tier int) settings {
+	switch tier {
+	case 1:
+		return settings{depth: 1, topK: 5, mate: -mateScore + 3, sample: 260}
+	case 2:
+		return settings{depth: 1, topK: 3, lossCut: 280, sample: 120}
+	case 3:
+		return settings{depth: 2, topK: 2, window: 65, sample: 45}
+	case 4:
+		return settings{depth: 3, quiesce: 2}
+	default:
+		return settings{depth: 4, quiesce: 4}
+	}
+}
+
+// pickMove turns the ranked lines into a move. Tiers 4 and 5 are deterministic;
+// the lower tiers sample among the survivors with a per-request PRNG so a
+// session does not replay the same reply from an identical position.
+func pickMove(hints bot.HintResult, tier int, req bot.DecideRequest) json.RawMessage {
+	cfg := tierSettings(tier)
+	lines := hints.Lines
+	if cfg.topK == 0 || len(lines) <= 1 {
+		return lines[0].Action
+	}
+	// The search already ranks best first, so the leading score sets the bar.
+	if cfg.mate != 0 {
+		if safer := slices.DeleteFunc(slices.Clone(lines), func(l bot.HintLine) bool {
+			return l.MateIn != nil && *l.MateIn < 0 && *l.ScoreCP <= cfg.mate
+		}); len(safer) > 0 && len(safer) != len(lines) {
+			lines = safer
+		}
+	}
+	if cfg.lossCut > 0 {
+		bar := scoreOf(lines[0])
+		lines = slices.DeleteFunc(lines, func(l bot.HintLine) bool { return scoreOf(l) < bar-cfg.lossCut })
+	}
+	if cfg.window > 0 {
+		bar := scoreOf(lines[0])
+		lines = slices.DeleteFunc(lines, func(l bot.HintLine) bool { return scoreOf(l) < bar-cfg.window })
+	}
+	lines = lines[:min(cfg.topK, len(lines))]
+	if cfg.sample <= 0 || len(lines) == 1 {
+		return lines[0].Action
+	}
+	return lines[sampleLine(lines, cfg.sample, req)].Action
+}
+
+func scoreOf(line bot.HintLine) int {
+	if line.ScoreCP != nil {
+		return *line.ScoreCP
+	}
+	return 0
+}
+
+// sampleLine draws from a softmax over the surviving scores.
+func sampleLine(lines []bot.HintLine, temperature float64, req bot.DecideRequest) int {
+	top := float64(scoreOf(lines[0]))
+	weights := make([]float64, len(lines))
+	total := 0.0
+	for i, line := range lines {
+		weights[i] = math.Exp((float64(scoreOf(line)) - top) / temperature)
+		total += weights[i]
+	}
+	seed := uint64(time.Now().UnixNano()) ^ uint64(os.Getpid())
+	h := fnv.New64a()
+	_, _ = h.Write(req.View)
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(req.LegalActions)
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(req.SeatID))
+	rng := rand.New(rand.NewPCG(seed, h.Sum64()))
+	draw := rng.Float64() * total
+	for i, w := range weights {
+		draw -= w
+		if draw <= 0 {
+			return i
+		}
+	}
+	return len(lines) - 1
 }
 
 const (
@@ -386,7 +484,7 @@ func (p *position) captureOrder(m move) int {
 	return 32*material(kind(p.cells[m.to])) - material(kind(p.cells[m.from]))
 }
 
-func negamax(ctx context.Context, p position, turn side, depth, ply, alpha, beta int) (int, move) {
+func negamax(ctx context.Context, p position, turn side, depth, ply, alpha, beta, quiesce int) (int, move) {
 	if ctx.Err() != nil {
 		return 0, move{}
 	}
@@ -395,16 +493,19 @@ func negamax(ctx context.Context, p position, turn side, depth, ply, alpha, beta
 	if depth > 0 {
 		slices.SortFunc(moves, func(a, b move) int { return cmp.Compare(p.captureOrder(b), p.captureOrder(a)) })
 	}
-	best, reply := -mateScore+ply, move{}
+	var reply move
+	best := -mateScore + ply
+	if depth == 0 {
+		// Every line ends in a quiet position: captures are searched out so a
+		// shallow depth cannot hand back material it just won.
+		return quiescence(ctx, p, turn, ply, quiesce, alpha, beta)
+	}
 	for _, m := range moves {
 		next := p.after(m)
 		if next.inCheck(turn) {
 			continue
 		}
-		if depth == 0 {
-			return p.evaluate(turn), move{}
-		}
-		score, _ := negamax(ctx, next, turn.opponent(), depth-1, ply+1, -beta, -alpha)
+		score, _ := negamax(ctx, next, turn.opponent(), depth-1, ply+1, -beta, -alpha, quiesce)
 		if ctx.Err() != nil {
 			break
 		}
@@ -420,13 +521,61 @@ func negamax(ctx context.Context, p position, turn side, depth, ply, alpha, beta
 	return best, reply
 }
 
+// quiescence extends a leaf with captures only, sorted by MVV-LVA, up to qDepth
+// plies. standPat keeps the option of declining every capture, so a winning
+// capture cannot be forced and a losing one is never entered by choice.
+func quiescence(ctx context.Context, p position, turn side, ply, qDepth, alpha, beta int) (int, move) {
+	standPat := p.evaluate(turn)
+	if qDepth <= 0 || ctx.Err() != nil {
+		return standPat, move{}
+	}
+	if standPat >= beta {
+		return standPat, move{}
+	}
+	if standPat > alpha {
+		alpha = standPat
+	}
+	var storage [96]move
+	var captures []move
+	for _, m := range p.pseudo(storage[:0], turn) {
+		if p.cells[m.to] != 0 {
+			captures = append(captures, m)
+		}
+	}
+	slices.SortFunc(captures, func(a, b move) int { return cmp.Compare(p.captureOrder(b), p.captureOrder(a)) })
+	best := standPat
+	for _, m := range captures {
+		// Do not bother with a capture that cannot improve on standing pat.
+		if standPat+p.captureOrder(m) <= alpha {
+			continue
+		}
+		next := p.after(m)
+		if next.inCheck(turn) {
+			continue
+		}
+		score, _ := quiescence(ctx, next, turn.opponent(), ply+1, qDepth-1, -beta, -alpha)
+		if ctx.Err() != nil {
+			break
+		}
+		score = -score
+		if score > best {
+			best = score
+		}
+		alpha = max(alpha, score)
+		if alpha >= beta {
+			break
+		}
+	}
+	return best, move{}
+}
+
 type scoredMove struct {
 	move, reply move
 	score       int
 	check       bool
 }
 
-func search(ctx context.Context, req bot.DecideRequest, maxDepth, limit int) (bot.HintResult, error) {
+func search(ctx context.Context, req bot.DecideRequest, cfg settings, limit int) (bot.HintResult, error) {
 	if err := ctx.Err(); err != nil {
 		return bot.HintResult{}, err
 	}
@@ -444,12 +593,15 @@ func search(ctx context.Context, req bot.DecideRequest, maxDepth, limit int) (bo
 	next := make([]scoredMove, len(legal))
 	for i, m := range legal {
 		nextPos := pos.after(m)
-		ranked[i] = scoredMove{move: m, score: nextPos.evaluate(turn), check: nextPos.inCheck(turn.opponent())}
+		// Seed the ranking with the quiesced score so the first iteration already
+		// sees captures past the horizon, not just the static evaluation.
+		score, _ := quiescence(budget, nextPos, turn.opponent(), 1, cfg.quiesce, -mateScore, mateScore)
+		ranked[i] = scoredMove{move: m, score: -score, check: nextPos.inCheck(turn.opponent())}
 	}
 	depth := 0
-	for d := 1; d <= maxDepth; d++ {
+	for d := 1; d <= cfg.depth; d++ {
 		for i, root := range ranked {
-			score, reply := negamax(budget, pos.after(root.move), turn.opponent(), d-1, 1, -mateScore, mateScore)
+			score, reply := negamax(budget, pos.after(root.move), turn.opponent(), d-1, 1, -mateScore, mateScore, cfg.quiesce)
 			if budget.Err() != nil {
 				break
 			}
