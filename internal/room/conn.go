@@ -15,12 +15,13 @@ import (
 
 // ClientConn carries a server-authenticated connection and its outgoing queue.
 type ClientConn struct {
-	user        store.User
-	role        string
-	send        chan any
-	seatID      engine.SeatID
-	closeCode   websocket.StatusCode
-	closeReason string
+	user          store.User
+	role          string
+	send          chan any
+	seatID        engine.SeatID
+	spectatorView string
+	closeCode     websocket.StatusCode
+	closeReason   string
 }
 
 func (c *ClientConn) close(code websocket.StatusCode, reason string) {

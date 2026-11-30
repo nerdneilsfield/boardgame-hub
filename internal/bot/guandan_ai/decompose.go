@@ -20,23 +20,24 @@ type decomposition struct {
 }
 
 type catalog struct {
-	ctx   context.Context
-	hand  []guandan.Card
-	level int
-	all   uint32
-	rank  [17]uint32
-	suit  [4][15]uint32
-	wild  uint32
-	seen  map[uint32]struct{}
-	plays []candidate
+	ctx             context.Context
+	hand            []guandan.Card
+	level           int
+	all             uint32
+	rank            [17]uint32
+	suit            [4][15]uint32
+	wild            uint32
+	seen            map[uint32]struct{}
+	plays           []candidate
+	wildcardEnabled bool
 }
 
-func decompose(ctx context.Context, hand []guandan.Card, level int) decomposition {
-	c := catalog{ctx: ctx, hand: hand, level: level, all: 1<<len(hand) - 1, seen: make(map[uint32]struct{})}
+func decompose(ctx context.Context, hand []guandan.Card, level int, wildcardEnabled bool) decomposition {
+	c := catalog{ctx: ctx, hand: hand, level: level, wildcardEnabled: wildcardEnabled, all: 1<<len(hand) - 1, seen: make(map[uint32]struct{})}
 	for i, card := range hand {
 		mask := uint32(1) << i
 		c.add(mask)
-		if card.Suit == "H" && card.Rank == level {
+		if wildcardEnabled && card.Suit == "H" && card.Rank == level {
 			c.wild |= mask
 			continue
 		}
@@ -136,7 +137,7 @@ func (c *catalog) add(mask uint32) {
 		cards[count] = c.hand[bits.TrailingZeros32(remaining)]
 		count++
 	}
-	if p, ok := guandan.EvalPattern(cards[:count], c.level); ok {
+	if p, ok := guandan.EvalPatternWithOptions(cards[:count], c.level, c.wildcardEnabled); ok {
 		c.plays = append(c.plays, candidate{mask, p})
 	}
 }

@@ -36,12 +36,14 @@ type serveOptions struct {
 	stockfishPath string
 	pikafishPath  string
 	pikafishNNUE  string
+	botDelay      time.Duration
 }
 
 func newServeCmd() *cobra.Command {
 	opts := serveOptions{
-		addr:   ":8080",
-		dbPath: "./boardgame-hub.db",
+		addr:     ":8080",
+		dbPath:   "./boardgame-hub.db",
+		botDelay: 900 * time.Millisecond,
 	}
 
 	cmd := &cobra.Command{
@@ -58,6 +60,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.stockfishPath, "stockfish", "", "path to Stockfish UCI binary")
 	cmd.Flags().StringVar(&opts.pikafishPath, "pikafish", "", "path to Pikafish UCI binary")
 	cmd.Flags().StringVar(&opts.pikafishNNUE, "pikafish-nnue", "", "path to Pikafish NNUE evaluation file")
+	cmd.Flags().DurationVar(&opts.botDelay, "bot-delay", opts.botDelay, "minimum bot thinking delay (0 disables artificial delay)")
 	return cmd
 }
 
@@ -85,7 +88,10 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	if pool := registerUCI(logger, &bots, "xiangqi", "pikafish", opts.pikafishPath, opts.pikafishNNUE); pool != nil {
 		defer func() { _ = pool.Close() }()
 	}
-	scheduler := bot.NewScheduler(400*time.Millisecond, 5*time.Second)
+	scheduler := bot.NewScheduler(opts.botDelay, 8*time.Second)
+	if opts.botDelay > 0 {
+		scheduler.MaxPacing = opts.botDelay * 2
+	}
 	rooms := room.NewManager(ctx, st, registry, logger, scheduler, &bots)
 	defer rooms.Close()
 	if err = rooms.RestoreActive(ctx); err != nil {

@@ -30,6 +30,13 @@ type seatView struct {
 		Seat    engine.SeatID   `json:"seat"`
 		Pattern guandan.Pattern `json:"pattern"`
 	} `json:"lastPlay"`
+	Rules *struct {
+		WildcardEnabled *bool `json:"wildcardEnabled"`
+	} `json:"rules"`
+}
+
+func (v seatView) wildcardEnabled() bool {
+	return v.Rules == nil || v.Rules.WildcardEnabled == nil || *v.Rules.WildcardEnabled
 }
 
 type legalHints struct {
@@ -71,7 +78,7 @@ func (player) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessag
 	var pick action
 	switch hints.Phase {
 	case "return_tribute":
-		d := decompose(budget, view.Hand, view.LevelRank)
+		d := decompose(budget, view.Hand, view.LevelRank, view.wildcardEnabled())
 		pick = returnCard(budget, view, d, hints.EligibleCards)
 	case "playing":
 		if hints.MustLead || (hints.CanPass && view.LastPlay != nil) {
@@ -116,7 +123,8 @@ func playCards(ctx context.Context, seat engine.SeatID, view seatView, canPass b
 	if view.LastPlay != nil {
 		prev, owner = view.LastPlay.Pattern, view.LastPlay.Seat
 	}
-	if p, ok := guandan.EvalPattern(view.Hand, view.LevelRank); ok && guandan.CanBeat(prev, p) {
+	wildcardEnabled := view.wildcardEnabled()
+	if p, ok := guandan.EvalPatternWithOptions(view.Hand, view.LevelRank, wildcardEnabled); ok && guandan.CanBeat(prev, p) {
 		return playAction(view.Hand, 1<<len(view.Hand)-1)
 	}
 	me := slices.Index(view.Seats, seat)
@@ -127,7 +135,7 @@ func playCards(ctx context.Context, seat engine.SeatID, view seatView, canPass b
 	}
 	urgent := !friend && left > 0 && left <= 3
 
-	d := decompose(ctx, view.Hand, view.LevelRank)
+	d := decompose(ctx, view.Hand, view.LevelRank, wildcardEnabled)
 	var best candidate
 	bestScore := 0
 	for _, p := range d.plays {

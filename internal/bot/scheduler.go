@@ -3,14 +3,16 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"math/rand/v2"
 	"time"
 )
 
 // Scheduler limits concurrent decisions. Configure it before serving requests.
 type Scheduler struct {
-	sem     chan struct{}
-	Pacing  time.Duration
-	Timeout time.Duration
+	sem       chan struct{}
+	Pacing    time.Duration
+	MaxPacing time.Duration
+	Timeout   time.Duration
 }
 
 // NewScheduler permits four concurrent decisions. A nonpositive timeout uses five seconds.
@@ -44,8 +46,8 @@ func (s *Scheduler) Decide(ctx context.Context, b Bot, req DecideRequest, fallba
 }
 
 func (s *Scheduler) decide(ctx context.Context, b Bot, req DecideRequest) (json.RawMessage, bool) {
-	if s.Pacing > 0 {
-		timer := time.NewTimer(s.Pacing)
+	if delay := s.pacingDelay(req.TimeLeftMs); delay > 0 {
+		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
@@ -80,4 +82,15 @@ func (s *Scheduler) decide(ctx context.Context, b Bot, req DecideRequest) (json.
 	case r := <-results:
 		return r.action, r.err == nil
 	}
+}
+
+func (s *Scheduler) pacingDelay(timeLeftMs int64) time.Duration {
+	delay := max(s.Pacing, 0)
+	if s.MaxPacing > delay {
+		delay += time.Duration(rand.Uint64N(uint64(s.MaxPacing-delay) + 1))
+	}
+	if limitMs := timeLeftMs / 4; timeLeftMs > 0 && limitMs <= delay.Milliseconds() {
+		delay = min(delay, time.Duration(limitMs)*time.Millisecond)
+	}
+	return delay
 }

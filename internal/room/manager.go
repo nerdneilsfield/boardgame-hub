@@ -199,11 +199,20 @@ func (m *Manager) RestoreActive(ctx context.Context) error {
 
 func (m *Manager) restore(data store.ActiveMatchData) error {
 	rec := data.Match
+	var control roomControl
+	if err := json.Unmarshal(rec.ControlJSON, &control); err != nil {
+		return err
+	}
 	rules := m.registry.Lookup(rec.GameID)
 	if rules == nil {
 		return ErrUnknownGame
 	}
-	r := m.newRoom(rec.ID, rules, rec.CreatedAt)
+	roomID := control.RoomID
+	if roomID == "" {
+		roomID = rec.ID
+	}
+	r := m.newRoom(roomID, rules, rec.CreatedAt)
+	r.matchID, r.control = rec.ID, control
 	r.status, r.config, r.version = rec.Status, rec.ConfigJSON, data.SnapshotVersion
 	if err := json.Unmarshal(rec.PlayersJSON, &r.seats); err != nil {
 		return err
@@ -214,15 +223,8 @@ func (m *Manager) restore(data store.ActiveMatchData) error {
 	for i := range r.seats {
 		r.seats[i].Online = false
 	}
-	if err := json.Unmarshal(rec.ControlJSON, &r.control); err != nil {
-		return err
-	}
 	if r.scheduler != nil && r.bots != nil {
-		allBots := true
-		for _, seat := range r.seats {
-			allBots = allBots && seat.Type == botSeat
-		}
-		r.control.Paused = r.control.Paused || allBots
+		r.control.Paused = r.control.Paused || r.allBots()
 	}
 	// The clock resumes from now, so time the server spent down is not charged
 	// to any seat. Restore recovers Paused from the persisted clock state; the

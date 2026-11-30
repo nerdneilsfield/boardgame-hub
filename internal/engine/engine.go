@@ -34,3 +34,9 @@ type GameEngine interface {
 	LegalActions(state GameState, seat SeatID) (json.RawMessage, error)
 	CheckResult(state GameState) *GameResult
 }
+
+// SpectatorProjector is an optional GameEngine extension for spectator views
+// that reveal selected hands (e.g., one team in a team card game).
+type SpectatorProjector interface {
+	ProjectSpectator(state GameState, mode string) (json.RawMessage, error)
+}

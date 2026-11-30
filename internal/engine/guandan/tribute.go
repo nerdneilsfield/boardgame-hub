@@ -9,6 +9,10 @@ type exchange struct {
 	ReturnCard *Card `json:"returnCard"`
 }
 
+func (s state) exchangeCards(seat int, giving bool) []int {
+	return bestExchangeCards(s.Hands[seat], s.LevelRank, giving, s.Rules.WildcardEnabled, s.Rules.ReturnMaxRank)
+}
+
 func (s *state) beginTribute(order []int) {
 	head, last := order[0], order[3]
 	double := order[1] == teammate(head)
@@ -42,12 +46,12 @@ func (s *state) beginTribute(order []int) {
 
 // bestExchangeCards returns all tied maxima for tribute, all ordinary
 // return choices, or all tied minima when no ordinary return is possible.
-func bestExchangeCards(hand []int, level int, giving bool) []int {
+func bestExchangeCards(hand []int, level int, giving, wildcardEnabled bool, returnMaxRank int) []int {
 	var candidates []int
 	if !giving {
 		for _, id := range hand {
 			c := ParseCard(id)
-			if c.Rank <= 10 && !wildcard(c, level) {
+			if c.Rank <= returnMaxRank && (!wildcardEnabled || !wildcard(c, level)) {
 				candidates = append(candidates, id)
 			}
 		}
@@ -59,7 +63,7 @@ func bestExchangeCards(hand []int, level int, giving bool) []int {
 	best := -1
 	for _, id := range hand {
 		card := ParseCard(id)
-		if wildcard(card, level) {
+		if wildcardEnabled && wildcard(card, level) {
 			continue
 		}
 		strength := rankStrength(card.Rank, level)

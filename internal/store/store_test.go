@@ -136,3 +136,43 @@ func TestStoreGuestAuthAndAtomicTransitions(t *testing.T) {
 		t.Fatalf("unexpected replay: %+v", replay)
 	}
 }
+
+func TestCreateGuestPoeticNickname(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Empty nickname must fall back to a curated poetic nickname, not the old "Guest".
+	guest, err := st.CreateGuest(ctx, "")
+	if err != nil {
+		t.Fatalf("create guest with empty nickname: %v", err)
+	}
+	if guest.Nickname == "" || guest.Nickname == "Guest" {
+		t.Fatalf("expected a poetic nickname, got %q", guest.Nickname)
+	}
+	if !hasHanRunes(guest.Nickname) {
+		t.Fatalf("expected a Chinese poetic nickname, got %q", guest.Nickname)
+	}
+
+	// Custom nicknames are preserved verbatim.
+	named, err := st.CreateGuest(ctx, "Alice")
+	if err != nil {
+		t.Fatalf("create guest with nickname: %v", err)
+	}
+	if named.Nickname != "Alice" {
+		t.Fatalf("expected nickname to be preserved, got %q", named.Nickname)
+	}
+}
+
+// hasHanRunes reports whether s contains at least one CJK ideograph.
+func hasHanRunes(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}

@@ -158,7 +158,7 @@ func (s *Store) Close() error {
 func (s *Store) CreateGuest(ctx context.Context, nickname string) (GuestAuth, error) {
 	nick := strings.TrimSpace(nickname)
 	if nick == "" {
-		nick = "Guest"
+		nick = randomPoeticNickname()
 	}
 	if len([]rune(nick)) > 24 {
 		nick = string([]rune(nick)[:24])

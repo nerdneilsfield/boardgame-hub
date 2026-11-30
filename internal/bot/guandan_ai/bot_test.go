@@ -123,7 +123,7 @@ func TestDecomposeKeepsBombAndUsesWildcard(t *testing.T) {
 	for _, id := range []int{5, 18, 31, 44, 13, 3, 4, 6, 71, 1} {
 		hand = append(hand, guandan.ParseCard(id))
 	}
-	d := decompose(context.Background(), hand, 2)
+	d := decompose(context.Background(), hand, 2, true)
 	if !slices.ContainsFunc(d.plays, func(p candidate) bool {
 		return p.pattern.Type == "bomb" && p.pattern.Length == 5
 	}) {
@@ -134,5 +134,41 @@ func TestDecomposeKeepsBombAndUsesWildcard(t *testing.T) {
 	}
 	if turns, control := d.estimate(d.all); turns >= len(hand) || control == 0 {
 		t.Fatalf("decomposition did not improve singles: %d turns, control %d", turns, control)
+	}
+}
+
+func TestDecideWithWildcardDisabled(t *testing.T) {
+	var hand []guandan.Card
+	for _, id := range []int{13, 5, 31, 44} {
+		hand = append(hand, guandan.ParseCard(id))
+	}
+	if pattern, ok := guandan.EvalPattern(hand, 2); !ok || pattern.Type != "bomb" {
+		t.Fatalf("fixture is not a wild bomb: %+v", pattern)
+	}
+	view, err := json.Marshal(map[string]any{
+		"levelRank": 2, "hand": hand, "rules": map[string]bool{"wildcardEnabled": false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, err := New().Decide(t.Context(), bot.DecideRequest{
+		GameID: "guandan", SeatID: "s0", View: view, LegalActions: json.RawMessage(`{"phase":"playing","mustLead":true}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a action
+	if err = json.Unmarshal(move, &a); err != nil || a.Type != "play" {
+		t.Fatalf("invalid lead %s: %v", move, err)
+	}
+	var played []guandan.Card
+	for _, id := range a.Cards {
+		if !slices.ContainsFunc(hand, func(c guandan.Card) bool { return c.ID == id }) {
+			t.Fatalf("played card outside hand: %s", move)
+		}
+		played = append(played, guandan.ParseCard(id))
+	}
+	if _, ok := guandan.EvalPatternWithOptions(played, 2, false); !ok {
+		t.Fatalf("bot played an illegal wild pattern: %s", move)
 	}
 }

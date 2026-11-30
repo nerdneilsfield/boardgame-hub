@@ -31,8 +31,13 @@ type ranks struct {
 	sameSuit bool
 }
 
-// EvalPattern selects the strongest interpretation of the supplied cards.
+// EvalPattern selects the strongest interpretation with wildcards enabled.
 func EvalPattern(cards []Card, levelRank int) (Pattern, bool) {
+	return EvalPatternWithOptions(cards, levelRank, true)
+}
+
+// EvalPatternWithOptions selects the strongest interpretation under the wildcard rule.
+func EvalPatternWithOptions(cards []Card, levelRank int, wildcardEnabled bool) (Pattern, bool) {
 	if len(cards) == 0 || len(cards) > 10 || levelRank < firstRank || levelRank > ace {
 		return Pattern{}, false
 	}
@@ -42,7 +47,7 @@ func EvalPattern(cards []Card, levelRank int) (Pattern, bool) {
 		if c.Rank < firstRank || c.Rank > bigJoker {
 			return Pattern{}, false
 		}
-		if wildcard(c, levelRank) {
+		if wildcardEnabled && wildcard(c, levelRank) {
 			r.wild++
 			continue
 		}

@@ -76,6 +76,41 @@ func TestSchedulerSharesBudgetWithQueuePacingAndCompute(t *testing.T) {
 	}
 }
 
+func TestSchedulerPacingRangeAndClockCap(t *testing.T) {
+	s := NewScheduler(900*time.Millisecond, time.Second)
+	if got := s.pacingDelay(0); got != s.Pacing {
+		t.Fatalf("pacing without max: %v", got)
+	}
+	s.MaxPacing = 1800 * time.Millisecond
+	for range 20 {
+		if got := s.pacingDelay(0); got < s.Pacing || got > s.MaxPacing {
+			t.Fatalf("pacing %v outside [%v, %v]", got, s.Pacing, s.MaxPacing)
+		}
+	}
+	if got := s.pacingDelay(3); got != 0 {
+		t.Fatalf("pacing on a 3ms clock: %v", got)
+	}
+	if got := s.pacingDelay(100); got != 25*time.Millisecond {
+		t.Fatalf("pacing on a 100ms clock: %v", got)
+	}
+
+	s.Pacing, s.MaxPacing = 5*time.Second, 10*time.Second
+	player := testBot(func(context.Context, DecideRequest) (json.RawMessage, error) {
+		return json.RawMessage(`{"uci":"e2e4"}`), nil
+	})
+	fallback := func(context.Context, DecideRequest) (json.RawMessage, error) {
+		return nil, errors.New("unexpected fallback")
+	}
+	if move, err := s.Decide(t.Context(), player, DecideRequest{TimeLeftMs: 100}, fallback); err != nil || string(move) != `{"uci":"e2e4"}` {
+		t.Fatalf("short-clock decision: %s (%v)", move, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.Decide(ctx, player, DecideRequest{}, fallback); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled pacing returned %v", err)
+	}
+}
+
 func TestFallbackUsesGuandanHints(t *testing.T) {
 	req := DecideRequest{
 		GameID: "guandan",

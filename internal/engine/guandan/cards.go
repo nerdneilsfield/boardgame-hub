@@ -6,15 +6,17 @@ import (
 )
 
 const (
-	deckSize   = 54
-	cardCount  = 2 * deckSize
-	seatCount  = 4
-	handSize   = cardCount / seatCount
-	firstRank  = 2
-	ace        = 14
-	smallJoker = 15
-	bigJoker   = 16
-	suits      = "SHCD"
+	deckSize    = 54
+	cardCount   = 2 * deckSize
+	seatCount   = 4
+	handSize    = cardCount / seatCount
+	firstRank   = 2
+	ace         = 14
+	smallJoker  = 15
+	bigJoker    = 16
+	suits       = "SHCD"
+	rankCount   = ace - firstRank + 1
+	suitedCards = len(suits) * rankCount
 )
 
 // Card identifies a physical card from one of the two decks.
@@ -31,24 +33,108 @@ func ParseCard(id int) Card {
 		return Card{ID: id}
 	}
 	deck, offset := id/deckSize, id%deckSize
-	if offset >= 52 {
-		return Card{ID: id, Deck: deck, Suit: "J", Rank: smallJoker + offset - 52}
+	if offset >= suitedCards {
+		return Card{ID: id, Deck: deck, Suit: "J", Rank: smallJoker + offset - suitedCards}
 	}
-	suit := offset / 13
-	return Card{ID: id, Deck: deck, Suit: suits[suit : suit+1], Rank: firstRank + offset%13}
+	suit := offset / rankCount
+	return Card{ID: id, Deck: deck, Suit: suits[suit : suit+1], Rank: firstRank + offset%rankCount}
 }
 
-func shuffledHands(key [32]byte) [seatCount][]int {
-	var deck [cardCount]int
-	for i := range deck {
-		deck[i] = i
+func dealHands(key [32]byte, mode string) [seatCount][]int {
+	rng := rand.New(rand.NewChaCha8(key))
+	var deck []int
+	var packets []int
+	switch mode {
+	case "riffle":
+		deck = riffleDeck(rng)
+		packets = []int{3, 3, 3, 3, 3, 3, 3, 3, 3}
+	case "no_shuffle":
+		deck = clusteredDeck(rng)
+		packets = []int{5, 5, 5, 4, 4, 4}
+	default:
+		deck = make([]int, cardCount)
+		for i := range deck {
+			deck[i] = i
+		}
+		rng.Shuffle(len(deck), func(i, j int) { deck[i], deck[j] = deck[j], deck[i] })
+		packets = []int{handSize}
 	}
-	rand.New(rand.NewChaCha8(key)).Shuffle(len(deck), func(i, j int) { deck[i], deck[j] = deck[j], deck[i] })
 	var hands [seatCount][]int
 	for i := range hands {
-		hands[i] = slices.Clone(deck[i*handSize : (i+1)*handSize])
+		hands[i] = make([]int, 0, handSize)
+	}
+	for _, size := range packets {
+		for i := range hands {
+			hands[i] = append(hands[i], deck[:size]...)
+			deck = deck[size:]
+		}
 	}
 	return hands
+}
+
+func riffleDeck(rng *rand.Rand) []int {
+	deck := make([]int, 0, cardCount)
+	for rank := firstRank; rank <= ace; rank++ {
+		for suit := range len(suits) {
+			id := suit*rankCount + rank - firstRank
+			deck = append(deck, id, id+deckSize)
+		}
+	}
+	deck = append(deck, suitedCards, suitedCards+deckSize, suitedCards+1, suitedCards+deckSize+1)
+	for pass := range 3 {
+		split := cardCount/2 + rng.IntN(13) - 6
+		left, right := deck[:split], deck[split:]
+		shuffled := make([]int, 0, cardCount)
+		for len(left)+len(right) > 0 {
+			if rng.IntN(len(left)+len(right)) < len(left) {
+				shuffled = append(shuffled, left[0])
+				left = left[1:]
+			} else {
+				shuffled = append(shuffled, right[0])
+				right = right[1:]
+			}
+		}
+		deck = shuffled
+		if pass < 2 {
+			deck = cutDeck(rng, deck)
+		}
+	}
+	return deck
+}
+
+func clusteredDeck(rng *rand.Rand) []int {
+	// Reserve five consecutive ranks for suited runs and keep a four-card
+	// rank group in each deck for the remaining eight ranks.
+	const runSize = 5
+	low := firstRank + rng.IntN(rankCount-runSize+1)
+	clusters := [][]int{{suitedCards, suitedCards + 1, suitedCards + deckSize, suitedCards + deckSize + 1}}
+	for deck := range 2 {
+		base := deck * deckSize
+		for suit := range len(suits) {
+			run := make([]int, 0, runSize)
+			for rank := low; rank < low+runSize; rank++ {
+				run = append(run, base+suit*rankCount+rank-firstRank)
+			}
+			clusters = append(clusters, run)
+		}
+		for rank := firstRank; rank <= ace; rank++ {
+			if rank >= low && rank < low+runSize {
+				continue
+			}
+			group := make([]int, 0, len(suits))
+			for suit := range len(suits) {
+				group = append(group, base+suit*rankCount+rank-firstRank)
+			}
+			clusters = append(clusters, group)
+		}
+	}
+	rng.Shuffle(len(clusters), func(i, j int) { clusters[i], clusters[j] = clusters[j], clusters[i] })
+	return cutDeck(rng, slices.Concat(clusters...))
+}
+
+func cutDeck(rng *rand.Rand, deck []int) []int {
+	cut := rng.IntN(len(deck))
+	return slices.Concat(deck[cut:], deck[:cut])
 }
 
 func wildcard(c Card, level int) bool { return c.Suit == "H" && c.Rank == level }

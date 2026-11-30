@@ -40,6 +40,11 @@ func (c testClient) send(frame any) {
 	}
 }
 
+func (c testClient) command(kind, payload string) {
+	c.t.Helper()
+	c.send(protocol.WSEnvelope{Type: kind, Payload: json.RawMessage(payload)})
+}
+
 func (c testClient) read(kind string) protocol.WSEnvelope {
 	c.t.Helper()
 	ctx, cancel := context.WithTimeout(c.t.Context(), 3*time.Second)
@@ -677,7 +682,248 @@ func (c testClient) roomState() protocol.RoomState {
 	return state
 }
 
-func startAllBots(t *testing.T, db *store.Store, manager *Manager, server *httptest.Server, req protocol.CreateRoomRequest) (testClient, string, store.GuestAuth) {
+func TestRematchKeepsReplaysAndRestoresUnderRoomID(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		autoStart     bool
+	}{
+		{name: "manual"}, {name: "auto", payload: `{"autoStart":true}`, autoStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "rematch.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			var rules engine.Registry
+			rules.Register(chess.New())
+			startServer := func() (*Manager, *httptest.Server) {
+				t.Helper()
+				m := NewManager(t.Context(), db, &rules, zap.NewNop(), nil, nil)
+				t.Cleanup(m.Close)
+				if restoreErr := m.RestoreActive(t.Context()); restoreErr != nil {
+					t.Fatal(restoreErr)
+				}
+				server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+				t.Cleanup(server.Close)
+				return m, server
+			}
+			m, server := startServer()
+			host, err := db.CreateGuest(t.Context(), "host")
+			if err != nil {
+				t.Fatal(err)
+			}
+			guest, err := db.CreateGuest(t.Context(), "guest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			created, err := m.Create(host.User, protocol.CreateRoomRequest{GameID: "chess"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := testClient{t: t}
+			white := client.join(server.URL, created.ID, host.Token, player)
+			white.roomState()
+			black := client.join(server.URL, created.ID, guest.Token, player)
+			black.roomState()
+			white.roomState()
+			white.command("room.ready", `{"ready":true}`)
+			white.roomState()
+			white.command("room.start", "")
+			if roster := white.roomState(); roster.MatchID != created.ID || !roster.Seats[0].Ready {
+				t.Fatalf("first match: %+v", roster)
+			}
+			white.game(1)
+			white.send(action("first-move", 1, "e2e4"))
+			expectAck(t, white, "first-move", 2)
+			white.game(2)
+			white.command("game.resign", "")
+			if game := white.game(3); game.Result.Reason != "resign" {
+				t.Fatalf("first result: %+v", game.Result)
+			}
+			black.command("room.rematch", tc.payload)
+			if frame := black.read("error"); frame.Code != "forbidden" {
+				t.Fatalf("non-host rematch: %+v", frame)
+			}
+
+			owner := white
+			if tc.autoStart {
+				owner = client.join(server.URL, created.ID, host.Token, spectator)
+				owner.roomState()
+				owner.game(3)
+			}
+			owner.command("room.rematch", tc.payload)
+			if !tc.autoStart {
+				if roster := owner.roomState(); roster.Status != waiting || roster.MatchID != created.ID || roster.Seats[0].Ready {
+					t.Fatalf("waiting rematch: %+v", roster)
+				}
+				owner.command("room.start", "")
+			}
+			roster := owner.roomState()
+			matchID := roster.MatchID
+			if roster.ID != created.ID || !strings.HasPrefix(matchID, created.ID+"-") || roster.Status != playing || roster.Seats[0].Ready ||
+				roster.Seats[0].UserID != host.ID || roster.Seats[1].UserID != guest.ID || !roster.Seats[0].Online || !roster.Seats[1].Online {
+				t.Fatalf("second match: %+v", roster)
+			}
+			if game := white.game(1); game.LastActionID != "" || game.Result.Finished || string(game.Event) != "null" {
+				t.Fatalf("second match initial state: %+v", game)
+			}
+			white.send(action("first-move", 1, "d2d4"))
+			expectAck(t, white, "first-move", 2)
+			white.game(2)
+			owner.command("room.pause", "")
+			if got := owner.roomState(); !got.Paused {
+				t.Fatalf("pause second match: %+v", got)
+			}
+			m.Close()
+			server.Close()
+
+			_, server = startServer()
+			white = client.join(server.URL, created.ID, host.Token, player)
+			if got := white.roomState(); got.ID != created.ID || got.MatchID != matchID || !got.Paused {
+				t.Fatalf("restored rematch: %+v", got)
+			}
+			if game := white.game(2); game.LastActionID != "first-move" {
+				t.Fatalf("restored second match move: %+v", game)
+			}
+			white.command("game.resign", "")
+			white.game(3)
+			for id, wantMove := range map[string]string{created.ID: `{"uci":"e2e4"}`, matchID: `{"uci":"d2d4"}`} {
+				replay, replayErr := db.LoadReplay(t.Context(), id)
+				if replayErr != nil || replay.Match.Status != finished || replay.Match.Version != 3 || len(replay.Events) != 2 ||
+					string(replay.Events[0].ActionJSON) != wantMove || replay.Events[1].ActionID != "server:resign" {
+					t.Fatalf("replay %s: %+v (%v)", id, replay, replayErr)
+				}
+			}
+		})
+	}
+}
+
+func TestGuandanSeatClaimAndSpectatorViews(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "guandan-seats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var rules engine.Registry
+	rules.Register(guandan.New())
+	m := NewManager(t.Context(), db, &rules, zap.NewNop(), nil, nil)
+	t.Cleanup(m.Close)
+	server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	t.Cleanup(server.Close)
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := db.CreateGuest(t.Context(), "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := m.Create(host.User, protocol.CreateRoomRequest{GameID: "guandan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := (testClient{t: t}).join(server.URL, room.ID, host.Token, player)
+	owner.roomState()
+	other := (testClient{t: t}).join(server.URL, room.ID, guest.Token, player)
+	readRoom := func() protocol.RoomState {
+		t.Helper()
+		owner.roomState()
+		return other.roomState()
+	}
+	readRoom()
+	reject := func(kind, payload, code string) {
+		t.Helper()
+		other.command(kind, payload)
+		if frame := other.read("error"); frame.Code != code {
+			t.Fatalf("%s: got %s, want %s", kind, frame.Code, code)
+		}
+	}
+	configure := func(seat, kind string) protocol.RoomState {
+		t.Helper()
+		owner.command("room.seat_config", fmt.Sprintf(`{"seatId":%q,"type":%q,"botLevel":3}`, seat, kind))
+		return readRoom()
+	}
+	reject("seat.claim", `{"seatId":"s0"}`, "seat_taken")
+	if roster := configure("s1", botSeat); roster.MyRole != spectator || roster.MySeatID != "" || roster.SpectatorView != "team0" {
+		t.Fatalf("demoted player: %+v", roster)
+	}
+	reject("seat.claim", `{"seatId":"s1"}`, "invalid_seat")
+	other.command("seat.claim", `{"seatId":"s2"}`)
+	if roster := readRoom(); roster.MySeatID != "s2" || roster.MyRole != player || roster.SpectatorView != "" || roster.SpectatorCount != 0 {
+		t.Fatalf("claimed seat: %+v", roster)
+	}
+	reject("spectator.view", `{"mode":"team1"}`, "forbidden")
+	other.command("room.ready", `{"ready":true}`)
+	readRoom()
+	other.command("seat.claim", `{"seatId":"s3"}`)
+	if roster := readRoom(); roster.MySeatID != "s3" || roster.Seats[2].UserID != "" || roster.Seats[2].Nickname != "" || roster.Seats[2].Ready || roster.Seats[2].Online || roster.Seats[3].Ready {
+		t.Fatalf("moved seat: %+v", roster)
+	}
+	for range 2 {
+		other.command("seat.claim", `{"seatId":""}`)
+		if roster := readRoom(); roster.Seats[3].UserID != "" || roster.MyRole != spectator || roster.MySeatID != "" || roster.SpectatorView != "team0" || roster.SpectatorCount != 1 {
+			t.Fatalf("stood up: %+v", roster)
+		}
+	}
+	reject("spectator.view", `{"mode":"all"}`, "forbidden")
+	for _, seat := range []string{"s0", "s2", "s3"} {
+		configure(seat, botSeat)
+	}
+	other.command("spectator.view", `{"mode":"all"}`)
+	if roster := readRoom(); roster.SpectatorView != "all" {
+		t.Fatalf("all-bot spectator view: %+v", roster)
+	}
+	if roster := configure("s1", human); roster.SpectatorView != "team0" {
+		t.Fatalf("spectator retained all-hands view with a human seat: %+v", roster)
+	}
+	if roster := configure("s1", botSeat); roster.SpectatorView != "team0" {
+		t.Fatalf("all-hands view unexpectedly restored: %+v", roster)
+	}
+	other.command("spectator.view", `{"mode":"all"}`)
+	readRoom()
+	owner.command("room.start", "")
+	readRoom()
+	owner.game(1)
+	assertHands := func(want ...engine.SeatID) {
+		t.Helper()
+		game := other.game(1)
+		var view struct {
+			Hand  []guandan.Card                   `json:"hand"`
+			Hands map[engine.SeatID][]guandan.Card `json:"hands"`
+		}
+		if err := json.Unmarshal(game.View, &view); err != nil || view.Hand == nil || len(view.Hand) != 0 || len(view.Hands) != len(want) || string(game.LegalActions) != "[]" {
+			t.Fatalf("spectator view: %s (%v)", game.View, err)
+		}
+		for _, seat := range want {
+			if len(view.Hands[seat]) != 27 {
+				t.Fatalf("spectator hand for %s: %v", seat, view.Hands[seat])
+			}
+		}
+	}
+	assertHands("s0", "s1", "s2", "s3")
+	owner.command("seat.takeover", `{"seatId":"s0"}`)
+	if roster := readRoom(); roster.SpectatorView != "team0" {
+		t.Fatalf("spectator not downgraded after takeover: %+v", roster)
+	}
+	owner.game(1)
+	assertHands("s0", "s2")
+	reject("seat.claim", `{"seatId":"s0"}`, "not_waiting")
+	reject("spectator.view", `{"mode":"all"}`, "forbidden")
+	for _, mode := range []string{"team1", "hidden"} {
+		other.command("spectator.view", fmt.Sprintf(`{"mode":%q}`, mode))
+		if roster := readRoom(); roster.SpectatorView != mode {
+			t.Fatalf("spectator mode %q: %+v", mode, roster)
+		}
+		if mode == "team1" {
+			assertHands("s1", "s3")
+		} else {
+			assertHands()
+		}
+	}
+}
+
+func startAllBots(t *testing.T, db *store.Store, manager *Manager, server *httptest.Server, req protocol.CreateRoomRequest, view string) (testClient, string, store.GuestAuth) {
 	t.Helper()
 	host, err := db.CreateGuest(t.Context(), "host")
 	if err != nil {
@@ -697,6 +943,10 @@ func startAllBots(t *testing.T, db *store.Store, manager *Manager, server *httpt
 		if s := roster.Seats[i]; s.Type != botSeat || s.UserID != "" || s.BotLevel != 3 {
 			t.Fatalf("seat configuration: %+v", s)
 		}
+	}
+	if view != "" {
+		c.command("spectator.view", fmt.Sprintf(`{"mode":%q}`, view))
+		c.roomState()
 	}
 	c.send(protocol.WSEnvelope{Type: "room.start"})
 	if roster := c.roomState(); roster.Status != playing || roster.MyRole != spectator {
@@ -730,7 +980,7 @@ func TestBotPauseGenerationTakeoverAndRestore(t *testing.T) {
 	}
 
 	db, m, srv := start()
-	host, id, guest := startAllBots(t, db, m, srv, protocol.CreateRoomRequest{GameID: "chess"})
+	host, id, guest := startAllBots(t, db, m, srv, protocol.CreateRoomRequest{GameID: "chess"}, "")
 	host.game(1)
 	expectDecision(t, decisions, "s0").move <- "e2e4"
 	host.game(2)
@@ -850,7 +1100,7 @@ func TestGuandanAllBotsWithPublicSpectator(t *testing.T) {
 	t.Cleanup(server.Close)
 	viewer, id, _ := startAllBots(t, db, m, server, protocol.CreateRoomRequest{
 		GameID: "guandan", Config: json.RawMessage(`{"roundsMode":"single"}`),
-	})
+	}, "hidden")
 	for version := int64(1); version < 400; version++ {
 		game := viewer.game(version)
 		var view struct {

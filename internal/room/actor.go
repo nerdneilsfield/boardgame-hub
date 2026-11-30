@@ -20,6 +20,7 @@ import (
 )
 
 type roomControl struct {
+	RoomID      string          `json:"roomId,omitempty"`
 	HostID      string          `json:"hostId"`
 	TimeControl json.RawMessage `json:"timeControl"`
 	Paused      bool            `json:"paused"`
@@ -32,6 +33,7 @@ const clockTick = 200 * time.Millisecond
 // Once started, only the actor accesses mutable room fields.
 type room struct {
 	id            string
+	matchID       string
 	rules         engine.GameEngine
 	createdAt     int64
 	db            *store.Store
@@ -177,10 +179,7 @@ func (r *room) seat(id engine.SeatID) *protocol.Seat {
 
 func (r *room) join(c *ClientConn) {
 	if c.role == spectator {
-		if old := r.spectators[c.user.ID]; old != nil {
-			old.close(4001, "replaced")
-		}
-		r.spectators[c.user.ID] = c
+		r.bindSpectator(c)
 	} else {
 		var assigned, empty *protocol.Seat
 		for i := range r.seats {
@@ -202,17 +201,64 @@ func (r *room) join(c *ClientConn) {
 			c.close(websocket.StatusPolicyViolation, "no seat")
 			return
 		}
-		c.seatID = assigned.SeatID
-		if old := r.conns[c.seatID]; old != nil {
-			old.close(4001, "replaced")
-		}
-		r.conns[c.seatID] = c
-		assigned.Online = true
+		r.bindPlayer(c, assigned)
 	}
 	r.idleSince = time.Time{}
 	r.broadcastRoom()
 	if r.current(c) && r.state != nil {
 		r.sendGame(c)
+	}
+}
+
+func (r *room) bindSpectator(c *ClientConn) {
+	if old := r.spectators[c.user.ID]; old != nil && old != c {
+		old.close(4001, "replaced")
+	}
+	c.role, c.seatID, c.spectatorView = spectator, "", r.defaultSpectatorView()
+	r.spectators[c.user.ID] = c
+}
+
+func (r *room) bindPlayer(c *ClientConn, seat *protocol.Seat) {
+	if r.spectators[c.user.ID] == c {
+		delete(r.spectators, c.user.ID)
+	}
+	if old := r.conns[seat.SeatID]; old != nil && old != c {
+		old.close(4001, "replaced")
+	}
+	c.role, c.seatID, c.spectatorView = player, seat.SeatID, ""
+	r.conns[seat.SeatID] = c
+	seat.Online = true
+}
+
+func (r *room) allBots() bool {
+	return len(r.seats) > 0 && !slices.ContainsFunc(r.seats, func(s protocol.Seat) bool { return s.Type != botSeat })
+}
+
+func (r *room) defaultSpectatorView() string {
+	if r.rules.ID() == "guandan" {
+		return "team0"
+	}
+	return ""
+}
+
+func (r *room) effectiveSpectatorView(c *ClientConn) string {
+	if c.role != spectator || r.rules.ID() != "guandan" {
+		return ""
+	}
+	if c.spectatorView == "" || (c.spectatorView == "all" && !r.allBots()) {
+		return r.defaultSpectatorView()
+	}
+	return c.spectatorView
+}
+
+func (r *room) downgradeSpectatorViews() {
+	if r.allBots() {
+		return
+	}
+	for _, c := range r.spectators {
+		if c.spectatorView == "all" {
+			c.spectatorView = r.defaultSpectatorView()
+		}
 	}
 }
 
@@ -254,9 +300,9 @@ func (r *room) broadcastRoom() {
 	count := len(r.spectators)
 	r.eachClient(func(c *ClientConn) {
 		r.send(c, protocol.StateFrame{Type: "room.state", RoomID: r.id, Payload: protocol.RoomState{
-			ID: r.id, GameID: r.rules.ID(), Status: r.status, HostID: r.control.HostID,
+			ID: r.id, MatchID: r.matchID, GameID: r.rules.ID(), Status: r.status, HostID: r.control.HostID,
 			Paused: r.control.Paused, MySeatID: c.seatID, MyRole: c.role, Seats: seats,
-			SpectatorCount: count,
+			SpectatorCount: count, SpectatorView: r.effectiveSpectatorView(c),
 		}})
 	})
 }
@@ -280,7 +326,13 @@ func (r *room) sendGame(c *ClientConn) {
 	} else {
 		snap = clock.Snapshot{Paused: r.control.Paused, ActivePlayers: active, RemainingMs: map[engine.SeatID]int64{}, ServerNowMs: time.Now().UnixMilli()}
 	}
-	view, err := r.rules.Project(r.state, c.seatID)
+	var view json.RawMessage
+	var err error
+	if sp, ok := r.rules.(engine.SpectatorProjector); ok && c.role == spectator {
+		view, err = sp.ProjectSpectator(r.state, r.effectiveSpectatorView(c))
+	} else {
+		view, err = r.rules.Project(r.state, c.seatID)
+	}
 	if err != nil {
 		r.internalError(c, "", err)
 		return
@@ -338,8 +390,8 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 	}
 	if c.role != player {
 		switch frame.Type {
-		case "room.seat_config", "room.start", "room.pause", "room.resume", "seat.takeover":
-			// These commands check room ownership or seat membership themselves.
+		case "room.seat_config", "room.start", "room.rematch", "room.pause", "room.resume", "seat.claim", "seat.takeover", "spectator.view":
+			// These commands check their own permissions.
 		default:
 			r.reject(c, frame.ActionID, "forbidden", "only players can send this room command")
 			return
@@ -360,18 +412,105 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 		r.configureSeat(c, frame.Payload)
 	case "room.start":
 		r.start(ctx, c)
+	case "room.rematch":
+		r.rematch(ctx, c, frame.Payload)
 	case "room.pause":
 		r.setPaused(ctx, c, true)
 	case "room.resume":
 		r.setPaused(ctx, c, false)
 	case "seat.takeover":
 		r.takeover(ctx, c, frame.Payload)
+	case "seat.claim":
+		r.seatClaim(c, frame.Payload)
+	case "spectator.view":
+		r.setSpectatorView(c, frame.Payload)
 	case "game.action":
 		r.move(ctx, c, frame)
 	case "game.resign":
 		r.resign(ctx, c)
 	default:
 		r.reject(c, frame.ActionID, "unknown_message", "unsupported message type")
+	}
+}
+
+func (r *room) seatClaim(c *ClientConn, payload json.RawMessage) {
+	if r.status != waiting {
+		r.reject(c, "", "not_waiting", "seats can only be claimed in a waiting room")
+		return
+	}
+	var req struct {
+		SeatID *engine.SeatID `json:"seatId"`
+	}
+	if json.Unmarshal(payload, &req) != nil || req.SeatID == nil {
+		r.reject(c, "", "invalid_seat", "invalid seat")
+		return
+	}
+	if *req.SeatID == "" {
+		if c.role == player {
+			r.vacateSeat(c, r.seat(c.seatID))
+			r.bindSpectator(c)
+		}
+		r.broadcastRoom()
+		return
+	}
+	seat := r.seat(*req.SeatID)
+	if seat == nil || seat.Type != human {
+		r.reject(c, "", "invalid_seat", "only a human seat can be claimed")
+		return
+	}
+	if seat.UserID != "" && seat.UserID != c.user.ID {
+		r.reject(c, "", "seat_taken", "seat is occupied")
+		return
+	}
+	if seat.UserID == "" {
+		// A spectator may also have a reserved seat or a separate player connection.
+		for i := range r.seats {
+			if r.seats[i].UserID == c.user.ID {
+				r.vacateSeat(c, &r.seats[i])
+				break
+			}
+		}
+		seat.UserID, seat.Nickname, seat.Ready = c.user.ID, c.user.Nickname, false
+	}
+	r.bindPlayer(c, seat)
+	r.broadcastRoom()
+}
+
+func (r *room) vacateSeat(c *ClientConn, seat *protocol.Seat) {
+	if old := r.conns[seat.SeatID]; old != nil && old != c {
+		old.close(4001, "seat moved")
+	}
+	delete(r.conns, seat.SeatID)
+	seat.UserID, seat.Nickname, seat.Online, seat.Ready = "", "", false, false
+}
+
+func (r *room) setSpectatorView(c *ClientConn, payload json.RawMessage) {
+	if c.role != spectator {
+		r.reject(c, "", "forbidden", "only spectators can change spectator view")
+		return
+	}
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if _, ok := r.rules.(engine.SpectatorProjector); !ok || json.Unmarshal(payload, &req) != nil {
+		r.reject(c, "", "invalid_mode", "invalid spectator mode")
+		return
+	}
+	switch req.Mode {
+	case "team0", "team1", "hidden":
+	case "all":
+		if !r.allBots() {
+			r.reject(c, "", "forbidden", "all-hands view is only available in all-bot matches")
+			return
+		}
+	default:
+		r.reject(c, "", "invalid_mode", "invalid spectator mode")
+		return
+	}
+	c.spectatorView = req.Mode
+	r.broadcastRoom()
+	if r.state != nil && r.current(c) {
+		r.sendGame(c)
 	}
 }
 
@@ -399,18 +538,14 @@ func (r *room) configureSeat(c *ClientConn, payload json.RawMessage) {
 	if s.Type == botSeat {
 		if occupant := r.conns[s.SeatID]; occupant != nil {
 			delete(r.conns, s.SeatID)
-			if r.spectators[occupant.user.ID] != nil {
-				occupant.close(4001, "seat converted to bot")
-			} else {
-				occupant.role, occupant.seatID = spectator, ""
-				r.spectators[occupant.user.ID] = occupant
-			}
+			r.bindSpectator(occupant)
 		}
 		s.UserID, s.Nickname, s.BotLevel = "", "Bot", req.BotLevel
 		s.Online, s.Ready = false, false
 	} else if s.UserID == "" {
 		s.Nickname = ""
 	}
+	r.downgradeSpectatorViews()
 	r.broadcastRoom()
 }
 
@@ -419,15 +554,13 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 		r.reject(c, "", "forbidden", "only the host can start a waiting room")
 		return
 	}
-	seats := make([]engine.SeatID, 0, len(r.seats))
-	for _, s := range r.seats {
-		if s.UserID != "" || s.Type == botSeat {
-			seats = append(seats, s.SeatID)
-		}
-	}
-	if len(seats) != len(r.seats) {
+	if !r.seatsFull() {
 		r.reject(c, "", "not_enough_players", "not enough occupied seats")
 		return
+	}
+	seats := make([]engine.SeatID, len(r.seats))
+	for i, s := range r.seats {
+		seats[i] = s.SeatID
 	}
 	seed := make([]byte, 32)
 	if _, err := rand.Read(seed); err != nil {
@@ -450,26 +583,71 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 		r.internalError(c, "", err)
 		return
 	}
-	players, control, err := r.persistence()
+	control := r.control
+	control.RoomID, control.Paused = r.id, false
+	players, controlJSON, err := r.persistence(control)
 	if err != nil {
 		r.internalError(c, "", err)
 		return
 	}
 	txCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	matchID, matchCreatedAt := r.id, r.createdAt
+	if r.matchID != "" {
+		matchID += "-" + rand.Text()[:6]
+		matchCreatedAt = time.Now().UnixMilli()
+	}
 	if err = r.db.CreateMatch(txCtx, store.MatchRecord{
-		ID: r.id, GameID: r.rules.ID(), ConfigJSON: r.config, Seed: seed, PlayersJSON: players,
-		ControlJSON: control, ClockJSON: clockJSON, Version: 1, Status: playing, CreatedAt: r.createdAt,
+		ID: matchID, GameID: r.rules.ID(), ConfigJSON: r.config, Seed: seed, PlayersJSON: players,
+		ControlJSON: controlJSON, ClockJSON: clockJSON, Version: 1, Status: playing, CreatedAt: matchCreatedAt,
 	}, snapshot); err != nil {
 		r.internalError(c, "", err)
 		return
 	}
 	clk.Resume(time.Now())
+	r.matchID, r.control = matchID, control
 	r.state, r.version, r.status, r.clock = next, 1, playing, clk
+	r.result, r.event, r.lastActionID = nil, nil, ""
+	clear(r.seenAction)
 	r.cancelBots()
 	r.broadcastRoom()
 	r.eachClient(r.sendGame)
 	r.maybeTriggerBots(ctx)
+}
+
+func (r *room) seatsFull() bool {
+	return !slices.ContainsFunc(r.seats, func(s protocol.Seat) bool { return s.UserID == "" && s.Type != botSeat })
+}
+
+func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessage) {
+	if c.user.ID != r.control.HostID || (r.status != finished && r.status != "aborted") {
+		r.reject(c, "", "forbidden", "only the host can rematch after the game ends")
+		return
+	}
+	var req struct {
+		AutoStart bool `json:"autoStart"`
+	}
+	if len(payload) != 0 && json.Unmarshal(payload, &req) != nil {
+		r.reject(c, "", "invalid_rematch", "invalid rematch options")
+		return
+	}
+	if req.AutoStart && !r.seatsFull() {
+		r.reject(c, "", "not_enough_players", "not enough occupied seats")
+		return
+	}
+	r.cancelBots()
+	r.status, r.control.Paused = waiting, false
+	r.state, r.version, r.result, r.clock = nil, 0, nil, nil
+	r.event, r.lastActionID, r.idleSince = nil, "", time.Time{}
+	clear(r.seenAction)
+	for i := range r.seats {
+		r.seats[i].Ready = false
+	}
+	if req.AutoStart {
+		r.start(ctx, c)
+	} else {
+		r.broadcastRoom()
+	}
 }
 
 // parseTimeControl converts the room's timeControl JSON into a clock.Config.
@@ -586,17 +764,17 @@ func (r *room) opponentsOf(loser engine.SeatID) []engine.SeatID {
 	return winners
 }
 
-func (r *room) persistence() (players, control json.RawMessage, err error) {
+func (r *room) persistence(control roomControl) (players, controlJSON json.RawMessage, err error) {
 	players, err = json.Marshal(r.seats)
 	if err != nil {
 		return nil, nil, err
 	}
-	control, err = json.Marshal(r.control)
-	return players, control, err
+	controlJSON, err = json.Marshal(control)
+	return players, controlJSON, err
 }
 
 func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState, result *engine.GameResult, event store.EventRecord, nextClock *clock.MatchClock) {
-	players, control, err := r.persistence()
+	players, control, err := r.persistence(r.control)
 	if err != nil {
 		r.fail(c, event.ActionID, err)
 		return
@@ -610,7 +788,7 @@ func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState,
 	}
 	event.Version = r.version + 1
 	tr := store.TransitionRecord{
-		MatchID: r.id, Version: event.Version, Status: playing, PlayersJSON: players,
+		MatchID: r.matchID, Version: event.Version, Status: playing, PlayersJSON: players,
 		ControlJSON: control, ClockJSON: clockJSON, Event: &event,
 	}
 	if result != nil && result.Finished {
@@ -780,7 +958,7 @@ func (r *room) persistControl(ctx context.Context, seats []protocol.Seat, contro
 	txCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return r.db.CommitTransition(txCtx, store.TransitionRecord{
-		MatchID: r.id, Version: r.version, Status: playing, PlayersJSON: players,
+		MatchID: r.matchID, Version: r.version, Status: playing, PlayersJSON: players,
 		ControlJSON: controlJSON, ClockJSON: clockJSON,
 	})
 }
@@ -819,9 +997,8 @@ func (r *room) takeover(ctx context.Context, c *ClientConn, payload json.RawMess
 	}
 	r.cancelBots()
 	r.seats = seats
-	delete(r.spectators, c.user.ID)
-	c.role, c.seatID = player, seat.SeatID
-	r.conns[c.seatID] = c
+	r.bindPlayer(c, seat)
+	r.downgradeSpectatorViews()
 	r.broadcastRoom()
 	r.eachClient(r.sendGame)
 	r.maybeTriggerBots(ctx)

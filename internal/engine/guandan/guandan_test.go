@@ -1,7 +1,9 @@
 package guandan
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,164 @@ import (
 )
 
 var seats = []engine.SeatID{"s0", "s1", "s2", "s3"}
+
+func TestRulePresetsAndOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		mode   string
+		level  int
+		want   RulesView
+	}{
+		{"", "upgrade", 2, RulesView{
+			Preset: "standard", ShuffleMode: "standard", TributeEnabled: true, ReturnMaxRank: 10,
+			WildcardEnabled: true, PassAMode: "standard", FirstLeadMode: "random",
+		}},
+		{`{"preset":"jiangsu"}`, "upgrade", 2, RulesView{
+			Preset: "jiangsu", ShuffleMode: "riffle", TributeEnabled: true, ReturnMaxRank: 10,
+			WildcardEnabled: true, PassAMode: "three_fail_reset", MustPlayLevels: []int{2, 5, 10, 14}, FirstLeadMode: "random",
+		}},
+		{`{"preset":"anhui"}`, "upgrade", 2, RulesView{
+			Preset: "anhui", ShuffleMode: "no_shuffle", TributeEnabled: false, ReturnMaxRank: 14,
+			WildcardEnabled: true, PassAMode: "any_head", FirstLeadMode: "random",
+		}},
+		{`{"preset":"custom","roundsMode":"single","startLevel":7,"shuffleMode":"riffle","tributeEnabled":false,"returnMaxRank":14,"wildcardEnabled":false,"passAMode":"any_head","mustPlayLevels":[14,5,5,2],"firstLeadMode":"seat0"}`, "single", 7, RulesView{
+			Preset: "custom", ShuffleMode: "riffle", TributeEnabled: false, ReturnMaxRank: 14,
+			WildcardEnabled: false, PassAMode: "any_head", MustPlayLevels: []int{2, 5, 14}, FirstLeadMode: "seat0",
+		}},
+		{`{"preset":"jiangsu","mustPlayLevels":[],"shuffleMode":"standard"}`, "upgrade", 2, RulesView{
+			Preset: "jiangsu", ShuffleMode: "standard", TributeEnabled: true, ReturnMaxRank: 10,
+			WildcardEnabled: true, PassAMode: "three_fail_reset", MustPlayLevels: []int{}, FirstLeadMode: "random",
+		}},
+	} {
+		current, err := New().Init(json.RawMessage(tc.config), seats, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.config, err)
+		}
+		s := current.(state)
+		if s.RoundsMode != tc.mode || s.LevelRank != tc.level || s.TeamLevels != [2]int{tc.level, tc.level} || !reflect.DeepEqual(s.Rules, tc.want) {
+			t.Fatalf("%s: mode %s, levels %v, rules %+v", tc.config, s.RoundsMode, s.TeamLevels, s.Rules)
+		}
+		view := project(t, s, "")
+		if len(tc.want.MustPlayLevels) == 0 {
+			tc.want.MustPlayLevels = nil // omitempty omits empty overrides after resolution.
+		}
+		if !reflect.DeepEqual(view.Rules, tc.want) {
+			t.Fatalf("%s: projected rules %+v, want %+v", tc.config, view.Rules, tc.want)
+		}
+		if s.Rules.FirstLeadMode == "seat0" && (s.Turn != 0 || s.OpeningSeat != 0) {
+			t.Fatalf("seat0 mode opened on seats %d, %d", s.Turn, s.OpeningSeat)
+		}
+		assertRoundTrip(t, s)
+	}
+	for _, config := range []string{
+		`{"preset":"regional"}`, `{"roundsMode":"unknown"}`, `{"startLevel":1}`, `{"startLevel":15}`,
+		`{"shuffleMode":"unknown"}`, `{"returnMaxRank":11}`, `{"passAMode":"unknown"}`,
+		`{"mustPlayLevels":[2,15]}`, `{"mustPlayLevels":[1]}`, `{"firstLeadMode":"unknown"}`,
+	} {
+		if _, err := New().Init(json.RawMessage(config), seats, nil); err == nil {
+			t.Errorf("accepted invalid config %s", config)
+		}
+	}
+}
+
+func TestLegacySnapshotRuleDefaults(t *testing.T) {
+	s := fixture([4][]int{{0}, {1}, {2}, {3}})
+	s.Turn = 2
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal(encode(t, s), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	delete(snapshot, "rules")
+	current, err := New().UnmarshalState(encode(t, snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := standardRules()
+	want.FirstLeadMode = "seat0"
+	if got := current.(state); !reflect.DeepEqual(got.Rules, want) || got.Turn != 2 {
+		t.Fatalf("legacy snapshot: rules %+v, turn %d", got.Rules, got.Turn)
+	}
+	snapshot["rules"] = json.RawMessage(`{"tributeEnabled":false,"wildcardEnabled":false,"aceFails":[0,2]}`)
+	current, err = New().UnmarshalState(encode(t, snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.TributeEnabled, want.WildcardEnabled, want.AceFails = false, false, [2]int{0, 2}
+	if got := current.(state).Rules; !reflect.DeepEqual(got, want) {
+		t.Fatalf("partial snapshot: rules %+v, want %+v", got, want)
+	}
+}
+
+func TestShuffleModesAndRandomLeader(t *testing.T) {
+	modes := []string{"standard", "riffle", "no_shuffle"}
+	var bombs, straightFlushes [3]int
+	var leaders [seatCount]bool
+	for seed := range 200 {
+		seedBytes := []byte{byte(seed)}
+		key := sha256.Sum256(seedBytes)
+		var previous [seatCount][]int
+		for i, mode := range modes {
+			hands := dealHands(key, mode)
+			if !reflect.DeepEqual(hands, dealHands(key, mode)) || reflect.DeepEqual(hands, previous) {
+				t.Fatalf("%s seed %d: inconsistent or identical to the preceding mode", mode, seed)
+			}
+			previous = hands
+			var seen [cardCount]bool
+			for _, hand := range hands {
+				if len(hand) != handSize {
+					t.Fatalf("%s seed %d: got %d cards", mode, seed, len(hand))
+				}
+				var ranks [ace + 1]int
+				var suitRanks [len(suits)]uint16
+				for _, id := range hand {
+					if id < 0 || id >= cardCount || seen[id] {
+						t.Fatalf("%s seed %d: invalid or repeated card %d", mode, seed, id)
+					}
+					seen[id] = true
+					card := ParseCard(id)
+					if rank := card.Rank; rank <= ace {
+						ranks[rank]++
+						if ranks[rank] == 4 {
+							bombs[i]++
+						}
+						suit := strings.Index(suits, card.Suit)
+						suitRanks[suit] |= 1 << rank
+						if rank == ace {
+							suitRanks[suit] |= 1 << 1
+						}
+					}
+				}
+				for _, mask := range suitRanks {
+					for low := 1; low <= ace-4; low++ {
+						if (mask>>low)&0b11111 == 0b11111 {
+							straightFlushes[i]++
+						}
+					}
+				}
+			}
+		}
+		current, err := New().Init(nil, seats, seedBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := current.(state)
+		if s.OpeningSeat != s.Turn || s.ActivePlayers()[0] != seats[s.Turn] {
+			t.Fatalf("seed %d: active seats %v, opening seat %d", seed, s.ActivePlayers(), s.OpeningSeat)
+		}
+		leaders[s.Turn] = true
+	}
+	t.Logf("natural four-of-a-kind groups across 200 deals: standard %d, riffle %d, no_shuffle %d", bombs[0], bombs[1], bombs[2])
+	if bombs[2]*5 < bombs[0]*6 {
+		t.Fatalf("no_shuffle dealt less than 20%% more four-of-a-kind groups than standard: %v", bombs)
+	}
+	t.Logf("natural straight flushes across 200 deals: standard %d, riffle %d, no_shuffle %d", straightFlushes[0], straightFlushes[1], straightFlushes[2])
+	if straightFlushes[2]*5 < straightFlushes[0]*6 {
+		t.Fatalf("no_shuffle dealt less than 20%% more straight flushes than standard: %v", straightFlushes)
+	}
+	if leaders != [seatCount]bool{true, true, true, true} {
+		t.Fatalf("not all seats opened: %v", leaders)
+	}
+}
 
 func cardID(deck int, suit string, rank int) int {
 	if suit == "J" {
@@ -132,16 +292,18 @@ func TestDealAndProjectionPrivacy(t *testing.T) {
 	if err != nil || strings.Contains(string(viewJSON), "dealKey") || strings.Contains(string(viewJSON), "secret seed") {
 		t.Fatalf("spectator view leaks deal material: %s (%v)", viewJSON, err)
 	}
-	id := project(t, s, "s0").Hand[0].ID
-	if err = rules.Validate(s, "s0", encode(t, action{Type: "play", Cards: []int{id, id}})); err == nil {
+	leader := s.ActivePlayers()[0]
+	id := project(t, s, leader).Hand[0].ID
+	if err = rules.Validate(s, leader, encode(t, action{Type: "play", Cards: []int{id, id}})); err == nil {
 		t.Fatal("duplicate physical card accepted")
 	}
-	foreignID := project(t, s, "s1").Hand[0].ID
-	if err = rules.Validate(s, "s0", encode(t, action{Type: "play", Cards: []int{foreignID}})); err == nil {
+	foreign := seats[nextSeat(slices.Index(seats, leader))]
+	foreignID := project(t, s, foreign).Hand[0].ID
+	if err = rules.Validate(s, leader, encode(t, action{Type: "play", Cards: []int{foreignID}})); err == nil {
 		t.Fatal("another seat's card accepted")
 	}
-	next, e := apply(t, s, "s0", action{Type: "play", Cards: []int{id}})
-	if project(t, next, "s0").HandCounts["s0"] != 26 || e.Pattern == nil || e.Pattern.Type != "single" {
+	next, e := apply(t, s, leader, action{Type: "play", Cards: []int{id}})
+	if project(t, next, leader).HandCounts[leader] != 26 || e.Pattern == nil || e.Pattern.Type != "single" {
 		t.Fatalf("play didn't remove exactly one card or normalize pattern: %+v", e)
 	}
 	unchanged, err := rules.MarshalState(s)
@@ -149,6 +311,49 @@ func TestDealAndProjectionPrivacy(t *testing.T) {
 		t.Fatal("Apply mutated original state")
 	}
 	assertRoundTrip(t, next)
+}
+
+func TestSpectatorTeamHands(t *testing.T) {
+	rules := New()
+	s, err := rules.Init(nil, seats, []byte("spectator projection"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := rules.(engine.SpectatorProjector)
+	public, err := rules.Project(s, "")
+	if err != nil || strings.Contains(string(public), `"hands"`) {
+		t.Fatalf("public view: %s (%v)", public, err)
+	}
+	for _, tc := range []struct {
+		mode  string
+		seats []engine.SeatID
+	}{
+		{"", nil},
+		{"hidden", nil},
+		{"team0", []engine.SeatID{"s0", "s2"}},
+		{"team1", []engine.SeatID{"s1", "s3"}},
+		{"all", seats},
+	} {
+		raw, projectErr := sp.ProjectSpectator(s, tc.mode)
+		if projectErr != nil {
+			t.Fatal(projectErr)
+		}
+		var view playerView
+		if decodeErr := json.Unmarshal(raw, &view); decodeErr != nil || view.Hand == nil || len(view.Hand) != 0 || len(view.Hands) != len(tc.seats) {
+			t.Fatalf("%q spectator view: %s (%v)", tc.mode, raw, decodeErr)
+		}
+		if len(tc.seats) == 0 && string(raw) != string(public) {
+			t.Fatalf("%q differs from public view", tc.mode)
+		}
+		for _, seat := range tc.seats {
+			if !slices.Equal(view.Hands[seat], project(t, s, seat).Hand) {
+				t.Fatalf("%q hand for %s differs from player view", tc.mode, seat)
+			}
+		}
+	}
+	if _, err = sp.ProjectSpectator(s, "team2"); err == nil {
+		t.Fatal("invalid spectator mode accepted")
+	}
 }
 
 func TestDoubleTributeTieAndPrivateReturn(t *testing.T) {
@@ -269,6 +474,88 @@ func TestCatchWindCountsOnlyRemainingSeats(t *testing.T) {
 	}
 }
 
+func TestTablePlaysAndRoundHistory(t *testing.T) {
+	s := fixture([4][]int{
+		{cardID(0, "S", 3), cardID(0, "S", 9)},
+		{cardID(0, "S", 4), cardID(0, "S", 6), cardID(0, "S", 7)},
+		{cardID(0, "S", 5)},
+		{cardID(0, "S", 8)},
+	})
+	lead, first := apply(t, s, "s0", action{Type: "play", Cards: s.Hands[0][:1]})
+	leadState := lead.(state)
+	leadState.PlayHistory = slices.Grow(leadState.PlayHistory, 1)
+	beforeLead := encode(t, leadState)
+	alternative, _ := apply(t, leadState, "s1", action{Type: "play", Cards: s.Hands[1][1:2]})
+	beforeAlternative := encode(t, alternative)
+	follow, second := apply(t, leadState, "s1", action{Type: "play", Cards: s.Hands[1][:1]})
+	if string(encode(t, leadState)) != string(beforeLead) || string(encode(t, alternative)) != string(beforeAlternative) {
+		t.Fatal("follow mutated the previous state or another branch")
+	}
+
+	history := []play{
+		{Seat: first.Seat, Cards: first.Cards, Pattern: *first.Pattern},
+		{Seat: second.Seat, Cards: second.Cards, Pattern: *second.Pattern},
+	}
+	table := map[engine.SeatID]tableAction{
+		"s0": {Type: "play", Cards: first.Cards, Pattern: first.Pattern},
+		"s1": {Type: "play", Cards: second.Cards, Pattern: second.Pattern},
+	}
+	if v := project(t, follow, ""); !reflect.DeepEqual(v.TablePlays, table) || !reflect.DeepEqual(v.PlayHistory, history) {
+		t.Fatalf("follow: table %+v, history %+v", v.TablePlays, v.PlayHistory)
+	}
+
+	beforeFollow := encode(t, follow)
+	next := follow
+	for _, seat := range []engine.SeatID{"s2", "s3", "s0"} {
+		next, _ = apply(t, next, seat, action{Type: "pass"})
+		table[seat] = tableAction{Type: "pass"}
+		if v := project(t, next, ""); !reflect.DeepEqual(v.TablePlays, table) || !reflect.DeepEqual(v.PlayHistory, history) {
+			t.Fatalf("%s pass: table %+v, history %+v", seat, v.TablePlays, v.PlayHistory)
+		}
+	}
+	if string(encode(t, follow)) != string(beforeFollow) {
+		t.Fatal("pass mutated the previous state")
+	}
+	v := project(t, next, "s2")
+	if v.LastPlay != nil || !reflect.DeepEqual(v.TablePlays, table) || !reflect.DeepEqual(v.PlayHistory, history) {
+		t.Fatalf("completed trick: last play %+v, table %+v, history %+v", v.LastPlay, v.TablePlays, v.PlayHistory)
+	}
+	assertRoundTrip(t, next)
+
+	lead, third := apply(t, next, "s1", action{Type: "play", Cards: s.Hands[1][1:2]})
+	v = project(t, lead, "")
+	history = append(history, play{Seat: third.Seat, Cards: third.Cards, Pattern: *third.Pattern})
+	table = map[engine.SeatID]tableAction{"s1": {Type: "play", Cards: third.Cards, Pattern: third.Pattern}}
+	if !reflect.DeepEqual(v.TablePlays, table) || !reflect.DeepEqual(v.PlayHistory, history) {
+		t.Fatalf("next trick: table %+v, history %+v", v.TablePlays, v.PlayHistory)
+	}
+}
+
+func TestLegacySnapshotPublicPlays(t *testing.T) {
+	s := fixture([4][]int{
+		{cardID(0, "S", 3), cardID(0, "S", 5)}, {cardID(0, "S", 4)}, {cardID(0, "S", 6)}, {cardID(0, "S", 7)},
+	})
+	current, _ := apply(t, s, "s0", action{Type: "play", Cards: s.Hands[0][:1]})
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal(encode(t, current), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	delete(snapshot, "tablePlays")
+	delete(snapshot, "playHistory")
+	legacy, err := New().UnmarshalState(encode(t, snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := project(t, legacy, "")
+	if v.LastPlay == nil || v.TablePlays == nil || len(v.TablePlays) != 0 || v.PlayHistory == nil || len(v.PlayHistory) != 0 {
+		t.Fatalf("legacy view: last play %+v, table %#v, history %#v", v.LastPlay, v.TablePlays, v.PlayHistory)
+	}
+	next, _ := apply(t, legacy, "s1", action{Type: "pass"})
+	if got := project(t, next, "").TablePlays; !reflect.DeepEqual(got, map[engine.SeatID]tableAction{"s1": {Type: "pass"}}) {
+		t.Fatalf("pass after restore: table %+v", got)
+	}
+}
+
 func TestUpgradeAndFinish(t *testing.T) {
 	cases := []struct {
 		name, mode string
@@ -295,7 +582,7 @@ func TestUpgradeAndFinish(t *testing.T) {
 			for _, seat := range tc.order {
 				s.Hands[seat] = nil
 			}
-			next, _ := apply(t, s, seats[tc.last], action{Type: "play", Cards: s.Hands[tc.last]})
+			next, final := apply(t, s, seats[tc.last], action{Type: "play", Cards: s.Hands[tc.last]})
 			result := New().CheckResult(next)
 			v := project(t, next, "")
 			if result.Finished != tc.finished || v.TeamLevels[0] != tc.wantLevel {
@@ -305,17 +592,128 @@ func TestUpgradeAndFinish(t *testing.T) {
 				if v.Phase != "finished" || len(v.ActivePlayers) != 0 || !slices.Equal(result.Winners, []engine.SeatID{"s0", "s2"}) {
 					t.Fatalf("end state %s, active %v, winners %v", v.Phase, v.ActivePlayers, result.Winners)
 				}
-			} else if v.Round != 2 {
-				t.Fatalf("round = %d, want 2", v.Round)
+				want := []play{{Seat: final.Seat, Cards: final.Cards, Pattern: *final.Pattern}}
+				if !reflect.DeepEqual(v.PlayHistory, want) || !reflect.DeepEqual(v.TablePlays[final.Seat], tableAction{
+					Type: "play", Cards: final.Cards, Pattern: final.Pattern,
+				}) {
+					t.Fatalf("finished match lost public plays: table %+v, history %+v", v.TablePlays, v.PlayHistory)
+				}
+			} else if v.Round != 2 || len(v.PlayHistory) != 0 || len(v.TablePlays) != 0 {
+				t.Fatalf("redeal: round %d, table %+v, history %+v", v.Round, v.TablePlays, v.PlayHistory)
 			}
 		})
+	}
+}
+
+func TestConfiguredTributeAndWildcardRules(t *testing.T) {
+	t.Run("skip tribute and preserve shuffle", func(t *testing.T) {
+		s := fixture([4][]int{})
+		s.Rules.TributeEnabled = false
+		s.Rules.ShuffleMode = "no_shuffle"
+		s.FinishOrder = []int{1, 3}
+		s.endRound()
+		if s.Phase != phasePlaying || s.Turn != 1 || s.OpeningSeat != 1 || s.Exchanges != nil || s.Resisted || s.Round != 2 {
+			t.Fatalf("unexpected state after skip: %+v", s)
+		}
+		if !reflect.DeepEqual(s.Hands, dealHands(s.DealKey, "no_shuffle")) {
+			t.Fatal("redeal lost the selected shuffle mode")
+		}
+	})
+
+	t.Run("return high cards without jokers or wildcards", func(t *testing.T) {
+		head := []int{cardID(0, "S", 4), cardID(0, "C", 11), cardID(0, "C", 12), cardID(0, "C", 13), cardID(0, "C", 14)}
+		heartLevel := cardID(0, "H", 11)
+		joker := cardID(0, "J", smallJoker)
+		s := fixture([4][]int{append(slices.Clone(head), heartLevel, joker)})
+		s.LevelRank = 11
+		s.Phase, s.Exchanges = phaseReturn, []exchange{{From: 3, To: 0}}
+		rules := New()
+		for _, maxRank := range []int{10, 14} {
+			s.Rules.ReturnMaxRank = maxRank
+			for i, id := range head {
+				err := rules.Validate(s, "s0", encode(t, action{Type: phaseReturn, Card: &id}))
+				if (err == nil) != (maxRank == 14 || i == 0) {
+					t.Fatalf("return rank %d (max %d): %v", ParseCard(id).Rank, maxRank, err)
+				}
+			}
+			for _, id := range []int{heartLevel, joker} {
+				if err := rules.Validate(s, "s0", encode(t, action{Type: phaseReturn, Card: &id})); err == nil {
+					t.Fatalf("return max %d accepted %v", maxRank, ParseCard(id))
+				}
+			}
+		}
+	})
+
+	t.Run("heart level card without wildcard exemption", func(t *testing.T) {
+		heartLevel := cardID(0, "H", 2)
+		bomb := []int{heartLevel, cardID(0, "S", 7), cardID(0, "D", 7), cardID(0, "C", 7)}
+		s := fixture([4][]int{bomb})
+		play := encode(t, action{Type: "play", Cards: bomb})
+		rules := New()
+		if err := rules.Validate(s, "s0", play); err != nil {
+			t.Fatal(err)
+		}
+		s.Rules.WildcardEnabled = false
+		if err := rules.Validate(s, "s0", play); err == nil {
+			t.Fatal("wildcard-disabled engine accepted a wild bomb")
+		}
+		s.Hands[0], s.Hands[3] = []int{cardID(0, "S", 4)}, []int{heartLevel, cardID(0, "S", 14)}
+		s.beginTribute([]int{0, 1, 2, 3})
+		next, _ := apply(t, s, "s3", action{Type: phaseTribute, Card: &heartLevel})
+		final, _ := apply(t, next, "s0", action{Type: phaseReturn, Card: &heartLevel})
+		if result := final.(state); result.Phase != phasePlaying || !slices.Contains(result.Hands[3], heartLevel) {
+			t.Fatalf("heart-level exchange: %+v", result.Exchanges)
+		}
+	})
+}
+
+func TestMandatoryLevelsAndAceModes(t *testing.T) {
+	for _, tc := range []struct{ from, want int }{{4, 5}, {8, 10}, {12, 14}} {
+		s := fixture([4][]int{})
+		s.Rules.MustPlayLevels = []int{2, 5, 10, 14}
+		s.TeamLevels[0], s.LevelRank = tc.from, tc.from
+		s.FinishOrder = []int{0, 2}
+		s.endRound()
+		if s.LevelRank != tc.want || s.TeamLevels[0] != tc.want || s.LevelTeam != 0 || s.Phase == phaseFinished {
+			t.Fatalf("upgrade from %d: level %d, team levels %v, phase %s", tc.from, s.LevelRank, s.TeamLevels, s.Phase)
+		}
+	}
+	s := fixture([4][]int{})
+	s.LevelRank, s.TeamLevels[0] = ace, ace
+	s.FinishOrder = []int{0, 1, 3}
+	s.Rules.PassAMode = "any_head"
+	anyHead := s
+	anyHead.FinishOrder = slices.Clone(s.FinishOrder)
+	anyHead.endRound()
+	if !New().CheckResult(anyHead).Finished {
+		t.Fatal("any_head did not pass A on first and last")
+	}
+	s.Rules.PassAMode = "three_fail_reset"
+	for attempt := 1; attempt <= 3; attempt++ {
+		s.FinishOrder = []int{0, 1, 3}
+		s.endRound()
+		level, fails := ace, attempt
+		if attempt == 3 {
+			level, fails = firstRank, 0
+		}
+		if s.Phase == phaseFinished || s.LevelRank != level || s.LevelTeam != 0 || s.TeamLevels[0] != level || s.Rules.AceFails != [2]int{fails, 0} {
+			t.Fatalf("attempt %d: phase %s, level %d, team levels %v, failures %v", attempt, s.Phase, s.LevelRank, s.TeamLevels, s.Rules.AceFails)
+		}
+		assertRoundTrip(t, s)
+	}
+	s.LevelRank, s.LevelTeam, s.TeamLevels[1] = ace, 1, ace
+	s.Rules.AceFails[1] = 2
+	s.FinishOrder = []int{0, 2}
+	s.endRound()
+	if s.TeamLevels[1] != ace || s.Rules.AceFails[1] != 2 {
+		t.Fatalf("losing head changed opposing team's A attempt: level %d, failures %v", s.TeamLevels[1], s.Rules.AceFails)
 	}
 }
 
 func fixture(hands [4][]int) state {
 	return state{
 		Hands: hands, Seats: [4]engine.SeatID{"s0", "s1", "s2", "s3"}, Phase: "playing",
-		Round: 1, RoundsMode: "upgrade", LevelRank: 2, TeamLevels: [2]int{2, 2},
+		Round: 1, RoundsMode: "upgrade", LevelRank: 2, TeamLevels: [2]int{2, 2}, Rules: standardRules(),
 	}
 }
 

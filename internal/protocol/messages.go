@@ -90,6 +90,7 @@ type Seat struct {
 // RoomState is the room roster projected for the connected client.
 type RoomState struct {
 	ID             string        `json:"id"`
+	MatchID        string        `json:"matchId,omitempty"`
 	GameID         string        `json:"gameId"`
 	Status         string        `json:"status"`
 	HostID         string        `json:"hostId"`
@@ -98,6 +99,7 @@ type RoomState struct {
 	MyRole         string        `json:"myRole"`
 	Seats          []Seat        `json:"seats"`
 	SpectatorCount int           `json:"spectatorCount"`
+	SpectatorView  string        `json:"spectatorView,omitempty"`
 }
 
 // GameState pairs a per-seat game view with the committed match version.
