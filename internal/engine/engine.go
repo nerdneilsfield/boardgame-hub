@@ -40,3 +40,9 @@ type GameEngine interface {
 type SpectatorProjector interface {
 	ProjectSpectator(state GameState, mode string) (json.RawMessage, error)
 }
+
+// ResignResolver is an optional GameEngine extension that computes the winners
+// (and optional meta) when a seat resigns or times out.
+type ResignResolver interface {
+	ResolveResign(state GameState, seat SeatID) *GameResult
+}

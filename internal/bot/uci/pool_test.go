@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +31,7 @@ func TestHelperProcess(_ *testing.T) {
 	mode := os.Getenv("BGH_UCI_TEST_MODE")
 	scanner := bufio.NewScanner(os.Stdin)
 	var position string
+	multiPV := 1
 	searching := false
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -38,6 +42,8 @@ func TestHelperProcess(_ *testing.T) {
 			fmt.Println("uciok")
 		case line == "isready":
 			fmt.Println("readyok")
+		case strings.HasPrefix(line, "setoption name MultiPV value "):
+			multiPV, _ = strconv.Atoi(strings.TrimPrefix(line, "setoption name MultiPV value "))
 		case strings.HasPrefix(line, "position "):
 			position = line
 		case strings.HasPrefix(line, "go movetime "):
@@ -58,7 +64,18 @@ func TestHelperProcess(_ *testing.T) {
 				continue
 			}
 			time.Sleep(20 * time.Millisecond)
-			fmt.Println("info depth 2")
+			if (mode == "multi" || mode == "filter") && multiPV > 1 {
+				fmt.Println("info depth 9 multipv 1 score mate 2 nodes 123 pv e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6")
+				fmt.Println("info depth 8 multipv 1 score cp 250 pv d7d5")
+				fmt.Println("info depth 9 multipv 2 score cp -123 pv a7a5 b1c3")
+				if mode == "filter" {
+					fmt.Println("info depth 9 multipv 3 score mate -2 pv e7e5 b1c3")
+				} else {
+					fmt.Println("info depth 9 multipv 3 score mate -2 pv h7h5 b1c3")
+				}
+			} else {
+				fmt.Println("info depth 2")
+			}
 			fmt.Println("bestmove e7e5 ponder g1f3")
 		case line == "stop" && searching:
 			if mode == "late" {
@@ -222,5 +239,86 @@ func TestPoolCloseCancelsActiveSearch(t *testing.T) {
 	}
 	if err := <-errc; err == nil || cmds[0].ProcessState == nil {
 		t.Fatalf("close left active search alive, error %v", err)
+	}
+}
+
+func TestPoolAnalyzeMultiPVAndReset(t *testing.T) {
+	p, path, cmds := mockPool(t, "multi")
+	req := request("e2e4")
+	req.LegalActions = json.RawMessage(`["e7e5","a7a5","h7h5"]`)
+	req.TimeLeftMs = 1200
+	result, err := p.Analyze(t.Context(), req, 4)
+	if err != nil || result.Engine != filepath.Base(p.Name()) || result.Depth != 9 || len(result.Lines) != 3 {
+		t.Fatalf("analyze got %+v (%v)", result, err)
+	}
+	a, b, c := result.Lines[0], result.Lines[1], result.Lines[2]
+	if a.UCI != "e7e5" || string(a.Action) != `{"uci":"e7e5"}` || a.Ponder != "g1f3" ||
+		!slices.Equal(a.PV, []string{"e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4"}) ||
+		a.MateIn == nil || *a.MateIn != 2 || a.ScoreCP != nil || a.Label != "e7→e5" || a.Reason != "2步将杀 · d9" {
+		t.Fatalf("first line %+v", a)
+	}
+	if b.UCI != "a7a5" || b.ScoreCP == nil || *b.ScoreCP != -123 || b.Reason != "-1.23 · d9" ||
+		c.UCI != "h7h5" || c.MateIn == nil || *c.MateIn != -2 || c.Reason != "防2步被杀 · d9" {
+		t.Fatalf("second %+v and third %+v", b, c)
+	}
+	action, err := p.Decide(t.Context(), req)
+	if err != nil || string(action) != `{"uci":"e7e5"}` || cmds[1] != nil {
+		t.Fatalf("single-PV follow-up %s (%v)", action, err)
+	}
+	log := readLog(t, path)
+	order := []string{
+		"setoption name MultiPV value 3\n", "ucinewgame\n", "go movetime 300\n",
+		"setoption name MultiPV value 1\n", "isready\n", "ucinewgame\n", "go movetime 50\n",
+	}
+	for _, command := range order {
+		_, after, ok := strings.Cut(log, command)
+		if !ok {
+			t.Fatalf("missing ordered command %q in %s", command, log)
+		}
+		log = after
+	}
+}
+
+func TestPoolAnalyzeFiltersAndFallsBackToBestMove(t *testing.T) {
+	filter, _, _ := mockPool(t, "filter")
+	req := request("e2e4")
+	req.LegalActions = json.RawMessage(`["e7e5","d7d5","h7h5"]`)
+	result, err := filter.Analyze(t.Context(), req, 3)
+	if err != nil || len(result.Lines) != 1 || result.Lines[0].UCI != "e7e5" {
+		t.Fatalf("illegal and duplicate PVs were not filtered: %+v (%v)", result, err)
+	}
+	fallback, path, _ := mockPool(t, "normal")
+	req.LegalActions = json.RawMessage(`["e7e5"]`)
+	result, err = fallback.Analyze(t.Context(), req, 3)
+	if err != nil || len(result.Lines) != 1 || result.Lines[0].Ponder != "g1f3" || result.Depth != 0 {
+		t.Fatalf("bestmove fallback %+v (%v)", result, err)
+	}
+	log := readLog(t, path)
+	if strings.Contains(log, "MultiPV value 3") || strings.Count(log, "MultiPV value 1\n") != 2 || !strings.Contains(log, "go movetime 650\n") {
+		t.Fatalf("legal count was not applied: %s", log)
+	}
+}
+
+func TestPoolAnalyzeCancellationResetsBeforeReuse(t *testing.T) {
+	p, path, cmds := mockPool(t, "drain")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := p.Analyze(ctx, request("a2a3"), 3)
+		finished <- err
+	}()
+	waitForLog(t, path, "go movetime 650\n")
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("analyze cancellation: %v", err)
+	}
+	raw, err := p.Decide(t.Context(), request("e2e4"))
+	if err != nil || string(raw) != `{"uci":"e7e5"}` || cmds[1] != nil {
+		t.Fatalf("drained engine not reused: %s (%v)", raw, err)
+	}
+	log := readLog(t, path)
+	if stop, reset := strings.Index(log, "stop\n"), strings.Index(log, "setoption name MultiPV value 1\n"); stop < 0 || reset <= stop {
+		t.Fatalf("reset did not follow canceled search: %s", log)
 	}
 }

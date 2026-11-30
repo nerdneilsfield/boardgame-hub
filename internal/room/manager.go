@@ -101,7 +101,8 @@ func (m *Manager) newRoom(id string, rules engine.GameEngine, createdAt int64) *
 		status: waiting, seats: make([]protocol.Seat, rules.MaxPlayers()),
 		conns: make(map[engine.SeatID]*ClientConn), spectators: make(map[string]*ClientConn),
 		scheduler: m.scheduler, bots: m.bots, botCancels: make(map[engine.SeatID]context.CancelFunc),
-		seenAction: make(map[string]int64), commands: make(chan roomCommand, 128), done: make(chan struct{}),
+		hintCancels: make(map[engine.SeatID]context.CancelFunc),
+		seenAction:  make(map[string]int64), commands: make(chan roomCommand, 128), done: make(chan struct{}),
 	}
 }
 

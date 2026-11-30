@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,17 +103,108 @@ func (p *Pool) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	var legal []string
-	if len(req.LegalActions) > 0 {
-		if err = json.Unmarshal(req.LegalActions, &legal); err != nil {
-			return nil, fmt.Errorf("decode legal UCI moves: %w", err)
+	legal, err := legalMoves(req)
+	if err != nil {
+		return nil, err
+	}
+	var best []string
+	err = p.withProcess(ctx, func(ctx context.Context, proc *process) (bool, error) {
+		var reusable bool
+		var searchErr error
+		best, reusable, searchErr = p.search(ctx, proc, position, moveTime(req), nil)
+		return reusable, searchErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	move := best[1]
+	if !validMove(move) || (len(req.LegalActions) > 0 && !slices.Contains(legal, move)) {
+		return nil, fmt.Errorf("engine returned no legal move: %q", move)
+	}
+	return moveAction(move), nil
+}
+
+// Analyze searches one position, collecting the engine's ranked principal variations.
+func (p *Pool) Analyze(ctx context.Context, req bot.DecideRequest, multiPV int) (bot.HintResult, error) {
+	position, err := positionCommand(req)
+	if err != nil {
+		return bot.HintResult{}, err
+	}
+	legal, err := legalMoves(req)
+	if err != nil {
+		return bot.HintResult{}, err
+	}
+	multiPV = max(1, min(3, multiPV))
+	if len(legal) > 0 {
+		multiPV = min(multiPV, len(legal))
+	}
+	moveMS := int64(650)
+	if req.TimeLeftMs > 0 {
+		moveMS = min(moveMS, max(150, req.TimeLeftMs/4))
+	}
+	entries := make([]variation, multiPV)
+	var best []string
+	err = p.withProcess(ctx, func(ctx context.Context, proc *process) (bool, error) {
+		if sendErr := proc.send(ctx, fmt.Sprintf("setoption name MultiPV value %d", multiPV)); sendErr != nil {
+			return false, sendErr
 		}
+		fields, clean, searchErr := p.search(ctx, proc, position, moveMS, func(info []string) {
+			index, entry := parseVariation(info)
+			if index >= 1 && index <= multiPV && len(entry.moves) > 0 && entry.depth >= entries[index-1].depth {
+				entries[index-1] = entry
+			}
+		})
+		best = fields
+		if !clean {
+			return false, searchErr
+		}
+		// A drained search may have expired, but the next borrower still needs
+		// a single-PV engine. Only return the process after readyok.
+		resetCtx, cancel := context.WithTimeout(p.ctx, 500*time.Millisecond)
+		defer cancel()
+		resetErr := proc.send(resetCtx, "setoption name MultiPV value 1")
+		if resetErr == nil {
+			resetErr = proc.ready(resetCtx)
+		}
+		return resetErr == nil, errors.Join(searchErr, resetErr)
+	})
+	if err != nil {
+		return bot.HintResult{}, err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return bot.HintResult{}, err
+	}
+	allowed := func(m string) bool {
+		return validMove(m) && (len(legal) == 0 || slices.Contains(legal, m))
+	}
+	result := bot.HintResult{Engine: displayName(p.Name()), Lines: make([]bot.HintLine, 0, multiPV)}
+	for _, entry := range entries {
+		if len(entry.moves) == 0 || !allowed(entry.moves[0]) ||
+			slices.ContainsFunc(result.Lines, func(line bot.HintLine) bool { return line.UCI == entry.moves[0] }) {
+			continue
+		}
+		result.Depth = max(result.Depth, entry.depth)
+		result.Lines = append(result.Lines, entry.hint())
+	}
+	if len(result.Lines) == 0 && allowed(best[1]) {
+		moves := []string{best[1]}
+		if len(best) >= 4 && best[2] == "ponder" && validMove(best[3]) {
+			moves = append(moves, best[3])
+		}
+		result.Lines = append(result.Lines, (variation{moves: moves}).hint())
+	}
+	if len(result.Lines) == 0 {
+		return bot.HintResult{}, fmt.Errorf("engine returned no legal hint: %q", best[1])
+	}
+	return result, nil
+}
+
+func (p *Pool) withProcess(ctx context.Context, use func(context.Context, *process) (bool, error)) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return nil, errors.New("UCI pool closed")
+		return errors.New("UCI pool closed")
 	}
 	p.active.Add(1)
 	p.mu.Unlock()
@@ -125,7 +218,7 @@ func (p *Pool) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessa
 	var proc *process
 	select {
 	case <-budget.Done():
-		return nil, budget.Err()
+		return budget.Err()
 	case proc = <-p.slots:
 	}
 	reusable := false
@@ -136,27 +229,113 @@ func (p *Pool) Decide(ctx context.Context, req bot.DecideRequest) (json.RawMessa
 		}
 		p.slots <- proc
 	}()
-	if err = budget.Err(); err != nil {
+	if err := budget.Err(); err != nil {
 		reusable = true
-		return nil, err
+		return err
 	}
+	var err error
 	if proc == nil {
 		proc, err = p.start(budget)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
+	reusable, err = use(budget, proc)
+	return err
+}
 
-	move, reusable, err := p.search(budget, proc, position, moveTime(req))
-	if err != nil {
-		return nil, err
+func legalMoves(req bot.DecideRequest) ([]string, error) {
+	var legal []string
+	if len(req.LegalActions) > 0 {
+		if err := json.Unmarshal(req.LegalActions, &legal); err != nil {
+			return nil, fmt.Errorf("decode legal UCI moves: %w", err)
+		}
 	}
-	if !validMove(move) || (len(req.LegalActions) > 0 && !slices.Contains(legal, move)) {
-		return nil, fmt.Errorf("engine returned no legal move: %q", move)
+	return legal, nil
+}
+
+func moveAction(move string) json.RawMessage {
+	// The caller has already checked the UCI alphabet with validMove.
+	return json.RawMessage(`{"uci":"` + move + `"}`)
+}
+
+func displayName(path string) string {
+	name := filepath.Base(path)
+	switch lower := strings.ToLower(name); {
+	case strings.Contains(lower, "stockfish"):
+		return "Stockfish"
+	case strings.Contains(lower, "pikafish"):
+		return "Pikafish"
+	default:
+		return name
 	}
-	return json.Marshal(struct {
-		UCI string `json:"uci"`
-	}{move})
+}
+
+type variation struct {
+	depth    int
+	moves    []string
+	cp, mate *int
+}
+
+func parseVariation(fields []string) (int, variation) {
+	index := 1
+	var entry variation
+	for i := 1; i < len(fields)-1; i++ {
+		switch fields[i] {
+		case "string":
+			return index, entry
+		case "depth", "multipv":
+			n, err := strconv.Atoi(fields[i+1])
+			if err == nil && fields[i] == "depth" {
+				entry.depth = n
+			} else if err == nil {
+				index = n
+			}
+			i++
+		case "score":
+			if i+2 < len(fields) {
+				if n, err := strconv.Atoi(fields[i+2]); err == nil {
+					switch fields[i+1] {
+					case "cp":
+						entry.cp = &n
+					case "mate":
+						entry.mate = &n
+					}
+				}
+				i += 2
+			}
+		case "pv":
+			for _, move := range fields[i+1 : min(i+7, len(fields))] {
+				if !validMove(move) {
+					break
+				}
+				entry.moves = append(entry.moves, move)
+			}
+			return index, entry
+		}
+	}
+	return index, entry
+}
+
+func (v variation) hint() bot.HintLine {
+	move := v.moves[0]
+	line := bot.HintLine{UCI: move, Action: moveAction(move), PV: v.moves, ScoreCP: v.cp, MateIn: v.mate}
+	line.Label = move[:2] + "→" + move[2:4]
+	if len(move) == 5 {
+		line.Label += "=" + strings.ToUpper(move[4:])
+	}
+	if len(v.moves) >= 2 {
+		line.Ponder = v.moves[1]
+	}
+	switch {
+	case v.mate != nil && *v.mate > 0:
+		line.Reason = fmt.Sprintf("%d步将杀 · d%d", *v.mate, v.depth)
+	case v.mate != nil && *v.mate < 0:
+		line.Reason = fmt.Sprintf("防%d步被杀 · d%d", -*v.mate, v.depth)
+	case v.cp != nil:
+		line.Reason = fmt.Sprintf("%+.2f · d%d", float64(*v.cp)/100, v.depth)
+	}
+	return line
 }
 
 func positionCommand(req bot.DecideRequest) (string, error) {
@@ -229,40 +408,40 @@ func (p *Pool) handshake(ctx context.Context, proc *process) error {
 	return proc.ready(ctx)
 }
 
-func (p *Pool) search(ctx context.Context, proc *process, position string, moveMS int64) (string, bool, error) {
+func (p *Pool) search(ctx context.Context, proc *process, position string, moveMS int64, onInfo func([]string)) ([]string, bool, error) {
 	if err := proc.send(ctx, "ucinewgame"); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if err := proc.ready(ctx); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if err := proc.send(ctx, position); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if err := proc.send(ctx, fmt.Sprintf("go movetime %d", moveMS)); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
-	fields, err := proc.read(ctx, "bestmove")
+	fields, err := proc.read(ctx, "bestmove", onInfo)
 	if err != nil {
 		if ctx.Err() == nil {
-			return "", false, err
+			return nil, false, err
 		}
 		// The borrower owns the slot until this search ends or the process is killed.
 		drain, cancel := context.WithTimeout(p.ctx, 500*time.Millisecond)
 		defer cancel()
 		if stopErr := proc.send(drain, "stop"); stopErr != nil {
-			return "", false, err
+			return nil, false, err
 		}
 		_, stopErr := proc.read(drain, "bestmove")
-		return "", stopErr == nil, err
+		return nil, stopErr == nil, err
 	}
 	if abort := ctx.Err(); abort != nil {
-		return "", true, abort
+		return nil, true, abort
 	}
 	if len(fields) < 2 {
-		return "", true, errors.New("missing UCI bestmove")
+		return nil, true, errors.New("missing UCI bestmove")
 	}
-	return fields[1], true, nil
+	return fields, true, nil
 }
 
 type process struct {
@@ -330,7 +509,7 @@ func (p *process) send(ctx context.Context, command string) error {
 	return err
 }
 
-func (p *process) read(ctx context.Context, want string) ([]string, error) {
+func (p *process) read(ctx context.Context, want string, onInfo ...func([]string)) ([]string, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -345,6 +524,9 @@ func (p *process) read(ctx context.Context, want string) ([]string, error) {
 			fields := strings.Fields(line)
 			if len(fields) > 0 && fields[0] == want {
 				return fields, nil
+			}
+			if len(fields) > 0 && fields[0] == "info" && len(onInfo) > 0 && onInfo[0] != nil {
+				onInfo[0](fields)
 			}
 		}
 	}

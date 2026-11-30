@@ -1195,3 +1195,187 @@ func TestGuandanResignAwardsOnlyOpposingTeam(t *testing.T) {
 		t.Fatalf("persisted winners: %+v (%v)", persisted.Winners, err)
 	}
 }
+
+type gatedAnalyzer struct{ gatedBot }
+
+func (b gatedAnalyzer) Analyze(ctx context.Context, req bot.DecideRequest, count int) (bot.HintResult, error) {
+	if count != 3 {
+		return bot.HintResult{}, fmt.Errorf("unexpected multiPV %d", count)
+	}
+	raw, err := b.Decide(ctx, req)
+	return bot.HintResult{Engine: b.Name(), Lines: []bot.HintLine{{Action: raw}}}, err
+}
+
+func TestGameHintIsPrivateAndCanceledWhenPositionChanges(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "hints.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var engines engine.Registry
+	engines.Register(chess.New())
+	decisions := make(gatedBot)
+	var bots bot.Registry
+	bots.Register("chess", gatedAnalyzer{decisions})
+	m := NewManager(t.Context(), db, &engines, zap.NewNop(), bot.NewScheduler(time.Hour, time.Hour), &bots)
+	t.Cleanup(m.Close)
+	server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	t.Cleanup(server.Close)
+	w, b, roomID, host := startTimed(t, db, m, server, 60_000, 0)
+	viewer := (testClient{t: t}).join(server.URL, roomID, host.Token, spectator)
+	viewer.game(1)
+	w.roomState()
+	b.roomState()
+
+	version := int64(1)
+	hint := protocol.WSEnvelope{Type: "game.hint", ExpectedVersion: &version}
+	stale := int64(0)
+	w.send(protocol.WSEnvelope{Type: "game.hint", ExpectedVersion: &stale})
+	if got := w.read("error"); got.Code != "version_conflict" {
+		t.Fatalf("stale request: %+v", got)
+	}
+	w.send(hint)
+	first := expectDecision(t, decisions, "s0")
+	if first.req.GameID != "chess" || first.req.TimeLeftMs <= 0 || !strings.Contains(string(first.req.LegalActions), `"e2e4"`) {
+		t.Fatalf("hint request: %+v", first.req)
+	}
+	w.send(hint)
+	second := expectDecision(t, decisions, "s0")
+	expectCanceled(t, first)
+	second.move <- "e2e4"
+	var result protocol.GameHint
+	if err = json.Unmarshal(w.read("game.hint").Payload, &result); err != nil || result.Version != version ||
+		result.Engine != "gated test bot" || len(result.Lines) != 1 || string(result.Lines[0].Action) != `{"uci":"e2e4"}` {
+		t.Fatalf("unicast hint: %+v (%v)", result, err)
+	}
+	for _, peer := range []struct {
+		c    testClient
+		code string
+	}{{b, "not_your_turn"}, {viewer, "forbidden"}} {
+		peer.c.send(hint)
+		var frame protocol.WSEnvelope
+		readCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		readErr := wsjson.Read(readCtx, peer.c.ws, &frame)
+		cancel()
+		if readErr != nil || frame.Type != "error" || frame.Code != peer.code {
+			t.Fatalf("peer received a private hint or unexpected frame: %+v (%v)", frame, readErr)
+		}
+	}
+
+	w.send(hint)
+	beforePause := expectDecision(t, decisions, "s0")
+	w.command("room.pause", "")
+	if !w.roomState().Paused {
+		t.Fatal("pause did not take effect")
+	}
+	expectCanceled(t, beforePause)
+	w.game(1)
+	w.send(hint)
+	if got := w.read("error"); got.Code != "not_playing" {
+		t.Fatalf("paused request: %+v", got)
+	}
+	w.command("room.resume", "")
+	w.game(1)
+	w.send(hint)
+	beforeMove := expectDecision(t, decisions, "s0")
+	w.send(action("move-after-hint", 1, "e2e4"))
+	expectAck(t, w, "move-after-hint", 2)
+	w.game(2)
+	expectCanceled(t, beforeMove)
+}
+
+type variableRules struct{ engine.GameEngine }
+
+func (variableRules) ID() string      { return "doudizhu" }
+func (variableRules) MaxPlayers() int { return 4 }
+
+func (rules variableRules) ProjectSpectator(s engine.GameState, mode string) (json.RawMessage, error) {
+	switch mode {
+	case "hidden", "all", "landlord", "peasants":
+		return rules.Project(s, "")
+	default:
+		return nil, fmt.Errorf("unsupported spectator mode %s", mode)
+	}
+}
+
+func (variableRules) ResolveResign(_ engine.GameState, seat engine.SeatID) *engine.GameResult {
+	return &engine.GameResult{Winners: []engine.SeatID{}, Meta: fmt.Appendf(nil, `{"resigned":%q}`, seat)}
+}
+
+func TestVariablePlayerStartRematchAndSpectatorModes(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "variable-players.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var engines engine.Registry
+	engines.Register(variableRules{chess.New()})
+	m := NewManager(t.Context(), db, &engines, zap.NewNop(), nil, nil)
+	t.Cleanup(m.Close)
+	server := httptest.NewServer(http.HandlerFunc(m.ServeWS))
+	t.Cleanup(server.Close)
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := db.CreateGuest(t.Context(), "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := m.Create(host.User, protocol.CreateRoomRequest{GameID: "doudizhu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testClient{t: t}
+	p := c.join(server.URL, created.ID, host.Token, player)
+	if roster := p.roomState(); roster.MinPlayers != 2 || roster.MaxPlayers != 4 {
+		t.Fatalf("incorrect player bounds: %+v", roster)
+	}
+	p.command("room.start", "")
+	if got := p.read("error"); got.Code != "not_enough_players" {
+		t.Fatalf("underfilled room started: %+v", got)
+	}
+	q := c.join(server.URL, created.ID, guest.Token, player)
+	q.roomState()
+	q.command("seat.claim", `{"seatId":"s3"}`)
+	if got := q.roomState(); got.MySeatID != "s3" {
+		t.Fatalf("seat claim: %+v", got)
+	}
+	p.command("room.start", "")
+	if game := p.game(1); !slices.Equal(game.ActivePlayers, []engine.SeatID{"s0"}) {
+		t.Fatalf("first turn: %+v", game)
+	}
+	q.game(1)
+
+	v := c.join(server.URL, created.ID, host.Token, spectator)
+	if got := v.roomState(); got.SpectatorView != "landlord" {
+		t.Fatalf("default spectator view: %+v", got)
+	}
+	v.game(1)
+	v.command("spectator.view", `{"mode":"peasants"}`)
+	if got := v.roomState(); got.SpectatorView != "peasants" {
+		t.Fatalf("spectator mode: %+v", got)
+	}
+	v.game(1)
+	for _, mode := range []struct{ name, code string }{{"team0", "invalid_mode"}, {"all", "forbidden"}} {
+		v.command("spectator.view", fmt.Sprintf(`{"mode":%q}`, mode.name))
+		if got := v.read("error"); got.Code != mode.code {
+			t.Fatalf("mode %s: %+v", mode.name, got)
+		}
+	}
+
+	p.send(action("sparse-room-action", 1, "e2e4"))
+	expectAck(t, p, "sparse-room-action", 2)
+	if game := p.game(2); !slices.Equal(game.ActivePlayers, []engine.SeatID{"s3"}) {
+		t.Fatalf("unoccupied seats reached the engine: %+v", game)
+	}
+	q.command("game.resign", "")
+	if game := p.game(3); !game.Result.Finished || game.Result.Reason != "resign" ||
+		len(game.Result.Winners) != 0 || string(game.Result.Meta) != `{"resigned":"s3"}` {
+		t.Fatalf("custom resignation result: %+v", game.Result)
+	}
+	p.command("room.rematch", `{"autoStart":true}`)
+	if game := p.game(1); game.Result.Finished || !slices.Equal(game.ActivePlayers, []engine.SeatID{"s0"}) {
+		t.Fatalf("sparse rematch failed: %+v", game)
+	}
+}

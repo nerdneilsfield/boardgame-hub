@@ -2,11 +2,14 @@
 package guandan_ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/bits"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
@@ -30,6 +33,10 @@ type seatView struct {
 		Seat    engine.SeatID   `json:"seat"`
 		Pattern guandan.Pattern `json:"pattern"`
 	} `json:"lastPlay"`
+	PlayHistory []struct {
+		Seat  engine.SeatID  `json:"seat"`
+		Cards []guandan.Card `json:"cards"`
+	} `json:"playHistory"`
 	Rules *struct {
 		WildcardEnabled *bool `json:"wildcardEnabled"`
 	} `json:"rules"`
@@ -174,4 +181,224 @@ func playAction(hand []guandan.Card, mask uint32) action {
 	}
 	slices.Sort(ids)
 	return action{Type: "play", Cards: ids}
+}
+
+type scoredHint struct {
+	action
+	score  int
+	label  string
+	reason string
+}
+
+func (p player) Analyze(ctx context.Context, req bot.DecideRequest, multiPV int) (bot.HintResult, error) {
+	var view seatView
+	if err := json.Unmarshal(req.View, &view); err != nil {
+		return bot.HintResult{}, err
+	}
+	var hints legalHints
+	if err := json.Unmarshal(req.LegalActions, &hints); err != nil {
+		return bot.HintResult{}, err
+	}
+	if len(view.Hand) == 0 || len(view.Hand) > 28 || view.LevelRank < 2 || view.LevelRank > 14 {
+		return bot.HintResult{}, errors.New("invalid Guandan hand view")
+	}
+	if multiPV <= 0 {
+		multiPV = 3
+	}
+	d := decompose(ctx, view.Hand, view.LevelRank, view.wildcardEnabled())
+	var choices []scoredHint
+	switch hints.Phase {
+	case "tribute", "return_tribute":
+		choices = exchangeHints(view, d, hints)
+		multiPV = min(multiPV, 2)
+	case "playing":
+		choices = playingHints(ctx, req.SeatID, view, d, hints)
+		multiPV = min(multiPV, 3)
+	}
+	if err := ctx.Err(); err != nil {
+		return bot.HintResult{}, err
+	}
+	if len(choices) == 0 {
+		return bot.HintResult{}, errors.New("no legal Guandan hint")
+	}
+	slices.SortStableFunc(choices, func(a, b scoredHint) int { return cmp.Compare(a.score, b.score) })
+	count := min(multiPV, len(choices))
+	result := bot.HintResult{Engine: p.Name(), Lines: make([]bot.HintLine, 0, count)}
+	for _, choice := range choices[:count] {
+		raw, err := json.Marshal(choice.action)
+		if err != nil {
+			return bot.HintResult{}, err
+		}
+		result.Lines = append(result.Lines, bot.HintLine{Action: raw, Label: choice.label, Reason: choice.reason})
+	}
+	return result, nil
+}
+
+func exchangeHints(view seatView, d decomposition, hints legalHints) []scoredHint {
+	var choices []scoredHint
+	for i, card := range view.Hand {
+		if !slices.Contains(hints.EligibleCards, card.ID) {
+			continue
+		}
+		turns, control := d.estimate(d.all &^ (1 << i))
+		hint := scoredHint{
+			action: action{Type: hints.Phase, Card: &card.ID},
+			score:  turns*25 - control + card.Rank,
+			label:  "还贡 " + rankName(card.Rank),
+			reason: fmt.Sprintf("合规还贡 · 剩余约 %d 手", turns),
+		}
+		if hints.Phase == "tribute" {
+			hint.label, hint.reason = "进贡 "+rankName(card.Rank), "按规则进贡最大可贡牌"
+		}
+		choices = append(choices, hint)
+	}
+	return choices
+}
+
+func playingHints(ctx context.Context, seat engine.SeatID, view seatView, d decomposition, hints legalHints) []scoredHint {
+	var prev guandan.Pattern
+	var owner engine.SeatID
+	if !hints.MustLead {
+		if !hints.CanPass || view.LastPlay == nil {
+			return nil
+		}
+		prev, owner = view.LastPlay.Pattern, view.LastPlay.Seat
+	}
+	me := slices.Index(view.Seats, seat)
+	friend := me >= 0 && len(view.Seats) == 4 && owner == view.Seats[(me+2)%4]
+	left := view.HandCounts[owner]
+	urgent := !friend && left > 0 && left <= 3
+	unseen := view.unseenHighCards()
+	var choices []scoredHint
+	for _, choice := range d.plays {
+		if ctx.Err() != nil {
+			return nil
+		}
+		p := choice.pattern
+		if !guandan.CanBeat(prev, p) {
+			continue
+		}
+		turns, control := d.estimate(d.all &^ choice.mask)
+		hint := scoredHint{
+			action: playAction(view.Hand, choice.mask),
+			score:  turns*24 - control + p.MainRank - p.Length,
+			label:  patternLabel(p, view.LevelRank),
+			reason: fmt.Sprintf("拆牌后约余 %d 手", turns),
+		}
+		if p.BombTier > 0 {
+			hint.score += 18 + p.BombTier*3
+			if hints.CanPass && !urgent {
+				hint.score += 36
+			}
+		}
+		if reason := unseen.controlReason(p); reason != "" {
+			hint.score -= 10
+			hint.reason += " · " + reason
+		}
+		if choice.mask == d.all {
+			hint.score, hint.reason = -2000, "一手出完"
+		}
+		choices = append(choices, hint)
+	}
+	if hints.CanPass {
+		turns, control := d.estimate(d.all)
+		hint := scoredHint{action: action{Type: "pass"}, score: turns*24 - control + 6, label: "不出", reason: "保留手牌组合"}
+		if friend && (strength(prev) >= 2 || left <= 3) {
+			hint.score, hint.reason = -1000, "队友大牌控场，建议过牌省力"
+		} else if urgent {
+			hint.score += 40
+		}
+		choices = append(choices, hint)
+	}
+	return choices
+}
+
+type highCards struct{ big, small, level int }
+
+func (v seatView) unseenHighCards() highCards {
+	h := highCards{big: 2, small: 2, level: 8}
+	var seen [108]bool
+	count := func(cards []guandan.Card) {
+		for _, c := range cards {
+			if c.ID < 0 || c.ID >= len(seen) || seen[c.ID] {
+				continue
+			}
+			seen[c.ID] = true
+			switch c.Rank {
+			case 16:
+				h.big--
+			case 15:
+				h.small--
+			case v.LevelRank:
+				h.level--
+			}
+		}
+	}
+	count(v.Hand)
+	for _, p := range v.PlayHistory {
+		count(p.Cards)
+	}
+	return h
+}
+
+func (h highCards) controlReason(p guandan.Pattern) string {
+	if p.Type != "single" && p.Type != "pair" {
+		return ""
+	}
+	switch {
+	case p.MainRank == 17:
+		return "同牌型中点数最高"
+	case p.MainRank >= 16 && h.big < p.Length:
+		return "外场大王不足以压过此牌型"
+	case p.MainRank == 15 && max(h.big, h.small) < p.Length:
+		return "外场王不足以压过此级牌组合"
+	case p.MainRank == 14 && max(h.big, h.small, h.level) < p.Length:
+		return "外场王和级牌不足以压过此牌型"
+	default:
+		return ""
+	}
+}
+
+func rankName(rank int) string {
+	switch rank {
+	case 1, 14:
+		return "A"
+	case 11:
+		return "J"
+	case 12:
+		return "Q"
+	case 13:
+		return "K"
+	case 15:
+		return "小王"
+	case 16:
+		return "大王"
+	}
+	return strconv.Itoa(rank)
+}
+
+func patternLabel(p guandan.Pattern, level int) string {
+	switch p.Type {
+	case "straight":
+		return "顺子 " + rankName(p.MainRank-4) + "-" + rankName(p.MainRank)
+	case "straight_flush":
+		return "同花顺 " + rankName(p.MainRank-4) + "-" + rankName(p.MainRank)
+	case "tube":
+		return "连对 " + rankName(p.MainRank-2) + "-" + rankName(p.MainRank)
+	case "plate":
+		return "钢板 " + rankName(p.MainRank-1) + "-" + rankName(p.MainRank)
+	case "joker_bomb":
+		return "四王炸"
+	}
+	rank := p.MainRank
+	if rank == 15 {
+		rank = level
+	} else if rank > 15 {
+		rank--
+	}
+	if p.Type == "bomb" {
+		return fmt.Sprintf("%d炸 (%s)", p.Length, rankName(rank))
+	}
+	names := map[string]string{"single": "单张", "pair": "对子", "triple": "三张", "full_house": "三带二"}
+	return names[p.Type] + " " + rankName(rank)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,5 +171,74 @@ func TestDecideWithWildcardDisabled(t *testing.T) {
 	}
 	if _, ok := guandan.EvalPatternWithOptions(played, 2, false); !ok {
 		t.Fatalf("bot played an illegal wild pattern: %s", move)
+	}
+}
+
+func TestAnalyzeReturnsDistinctLegalPlays(t *testing.T) {
+	rules := guandan.New()
+	seatIDs := []engine.SeatID{"s0", "s1", "s2", "s3"}
+	state, err := rules.Init(nil, seatIDs, []byte("ranked public hints"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat := state.ActivePlayers()[0]
+	view, err := rules.Project(state, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legal, err := rules.LegalActions(state, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New().(bot.HintAnalyzer).Analyze(t.Context(), bot.DecideRequest{SeatID: seat, View: view, LegalActions: legal}, 0)
+	if err != nil || len(res.Lines) != 3 || res.Engine != New().Name() {
+		t.Fatalf("analysis %+v (%v)", res, err)
+	}
+	seen := make(map[string]bool)
+	for _, line := range res.Lines {
+		if line.Label == "" || line.Reason == "" || seen[string(line.Action)] || rules.Validate(state, seat, line.Action) != nil {
+			t.Fatalf("invalid hint: %+v", line)
+		}
+		seen[string(line.Action)] = true
+	}
+}
+
+func TestAnalyzeUsesPublicHighCardsAndLegalExchanges(t *testing.T) {
+	view := seatView{
+		LevelRank: 2,
+		Hand:      []guandan.Card{guandan.ParseCard(52), guandan.ParseCard(0), guandan.ParseCard(5)},
+	}
+	if err := json.Unmarshal([]byte(`{"playHistory":[{"seat":"s1","cards":[{"id":53,"rank":16},{"id":107,"rank":16}]},
+		{"seat":"s2","cards":[{"id":53,"rank":16}]}]}`), &view); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.unseenHighCards(); got != (highCards{big: 0, small: 1, level: 7}) {
+		t.Fatalf("unseen cards: %+v", got)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer := New().(bot.HintAnalyzer)
+	req := bot.DecideRequest{SeatID: "s0", View: raw, LegalActions: json.RawMessage(`{"phase":"playing","mustLead":true}`)}
+	res, err := analyzer.Analyze(t.Context(), req, 3)
+	if err != nil || !slices.ContainsFunc(res.Lines, func(line bot.HintLine) bool {
+		return string(line.Action) == `{"type":"play","cards":[52]}` && strings.Contains(line.Reason, "外场大王")
+	}) {
+		t.Fatalf("high-card analysis: %+v (%v)", res, err)
+	}
+	for _, phase := range []string{"tribute", "return_tribute"} {
+		req.LegalActions = json.RawMessage(fmt.Sprintf(`{"phase":%q,"eligibleCards":[0,5]}`, phase))
+		res, err = analyzer.Analyze(t.Context(), req, 3)
+		if err != nil || len(res.Lines) != 2 {
+			t.Fatalf("%s analysis: %+v (%v)", phase, res, err)
+		}
+		for _, line := range res.Lines {
+			var act action
+			if err = json.Unmarshal(line.Action, &act); err != nil || act.Type != phase || act.Card == nil ||
+				(*act.Card != 0 && *act.Card != 5) || line.Reason == "" {
+				t.Fatalf("invalid exchange %+v (%v)", line, err)
+			}
+		}
 	}
 }

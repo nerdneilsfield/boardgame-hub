@@ -4,6 +4,7 @@ package protocol
 import (
 	"encoding/json"
 
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 )
@@ -100,6 +101,16 @@ type RoomState struct {
 	Seats          []Seat        `json:"seats"`
 	SpectatorCount int           `json:"spectatorCount"`
 	SpectatorView  string        `json:"spectatorView,omitempty"`
+	MinPlayers     int           `json:"minPlayers,omitempty"`
+	MaxPlayers     int           `json:"maxPlayers,omitempty"`
+}
+
+// GameHint is a private analysis result for one committed position.
+type GameHint struct {
+	Version int64          `json:"version"`
+	Engine  string         `json:"engine"`
+	Depth   int            `json:"depth,omitempty"`
+	Lines   []bot.HintLine `json:"lines"`
 }
 
 // GameState pairs a per-seat game view with the committed match version.

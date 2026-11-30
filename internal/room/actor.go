@@ -55,6 +55,7 @@ type room struct {
 	bots          *bot.Registry
 	botGen        uint64
 	botCancels    map[engine.SeatID]context.CancelFunc
+	hintCancels   map[engine.SeatID]context.CancelFunc
 	idleSince     time.Time
 	presenceDirty bool
 	commands      chan roomCommand
@@ -72,6 +73,8 @@ type roomCommand struct {
 	botGen       uint64
 	action       json.RawMessage
 	botErr       error
+	hint         bot.HintResult
+	hintCtx      context.Context
 }
 
 func (r *room) submit(ctx context.Context, cmd roomCommand) bool {
@@ -93,6 +96,7 @@ func (r *room) submit(ctx context.Context, cmd roomCommand) bool {
 func (r *room) run(ctx context.Context) {
 	defer close(r.done)
 	defer r.cancelBots()
+	defer r.cancelHints()
 	defer r.eachClient(func(c *ClientConn) {
 		c.close(websocket.StatusGoingAway, "room stopped")
 	})
@@ -119,6 +123,8 @@ func (r *room) run(ctx context.Context) {
 				r.detach(cmd.conn, websocket.StatusNormalClosure, "")
 			case "bot_action":
 				r.handleBotAction(ctx, cmd)
+			case "hint_result":
+				r.handleHintResult(cmd)
 			case "frame":
 				if r.current(cmd.conn) {
 					r.handle(ctx, cmd.conn, cmd.frame)
@@ -202,6 +208,7 @@ func (r *room) join(c *ClientConn) {
 			return
 		}
 		r.bindPlayer(c, assigned)
+		r.downgradeSpectatorViews()
 	}
 	r.idleSince = time.Time{}
 	r.broadcastRoom()
@@ -223,6 +230,7 @@ func (r *room) bindPlayer(c *ClientConn, seat *protocol.Seat) {
 		delete(r.spectators, c.user.ID)
 	}
 	if old := r.conns[seat.SeatID]; old != nil && old != c {
+		r.cancelHint(seat.SeatID)
 		old.close(4001, "replaced")
 	}
 	c.role, c.seatID, c.spectatorView = player, seat.SeatID, ""
@@ -231,18 +239,31 @@ func (r *room) bindPlayer(c *ClientConn, seat *protocol.Seat) {
 }
 
 func (r *room) allBots() bool {
-	return len(r.seats) > 0 && !slices.ContainsFunc(r.seats, func(s protocol.Seat) bool { return s.Type != botSeat })
+	count := 0
+	for _, s := range r.seats {
+		if s.Type == botSeat {
+			count++
+		} else if s.UserID != "" {
+			return false
+		}
+	}
+	return count >= r.rules.MinPlayers()
 }
 
 func (r *room) defaultSpectatorView() string {
-	if r.rules.ID() == "guandan" {
+	switch r.rules.ID() {
+	case "guandan":
 		return "team0"
+	case "doudizhu":
+		return "landlord"
+	case "texas_holdem":
+		return "hidden"
 	}
 	return ""
 }
 
 func (r *room) effectiveSpectatorView(c *ClientConn) string {
-	if c.role != spectator || r.rules.ID() != "guandan" {
+	if _, ok := r.rules.(engine.SpectatorProjector); c.role != spectator || !ok {
 		return ""
 	}
 	if c.spectatorView == "" || (c.spectatorView == "all" && !r.allBots()) {
@@ -276,6 +297,7 @@ func (r *room) detach(c *ClientConn, code websocket.StatusCode, reason string) {
 	if c.role == spectator {
 		delete(r.spectators, c.user.ID)
 	} else {
+		r.cancelHint(c.seatID)
 		delete(r.conns, c.seatID)
 		r.seat(c.seatID).Online = false
 	}
@@ -303,6 +325,7 @@ func (r *room) broadcastRoom() {
 			ID: r.id, MatchID: r.matchID, GameID: r.rules.ID(), Status: r.status, HostID: r.control.HostID,
 			Paused: r.control.Paused, MySeatID: c.seatID, MyRole: c.role, Seats: seats,
 			SpectatorCount: count, SpectatorView: r.effectiveSpectatorView(c),
+			MinPlayers: r.rules.MinPlayers(), MaxPlayers: r.rules.MaxPlayers(),
 		}})
 	})
 }
@@ -428,6 +451,8 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 		r.move(ctx, c, frame)
 	case "game.resign":
 		r.resign(ctx, c)
+	case "game.hint":
+		r.requestHint(ctx, c, frame)
 	default:
 		r.reject(c, frame.ActionID, "unknown_message", "unsupported message type")
 	}
@@ -473,6 +498,7 @@ func (r *room) seatClaim(c *ClientConn, payload json.RawMessage) {
 		seat.UserID, seat.Nickname, seat.Ready = c.user.ID, c.user.Nickname, false
 	}
 	r.bindPlayer(c, seat)
+	r.downgradeSpectatorViews()
 	r.broadcastRoom()
 }
 
@@ -492,20 +518,28 @@ func (r *room) setSpectatorView(c *ClientConn, payload json.RawMessage) {
 	var req struct {
 		Mode string `json:"mode"`
 	}
-	if _, ok := r.rules.(engine.SpectatorProjector); !ok || json.Unmarshal(payload, &req) != nil {
+	sp, ok := r.rules.(engine.SpectatorProjector)
+	if !ok || json.Unmarshal(payload, &req) != nil || req.Mode == "" {
 		r.reject(c, "", "invalid_mode", "invalid spectator mode")
 		return
 	}
-	switch req.Mode {
-	case "team0", "team1", "hidden":
-	case "all":
-		if !r.allBots() {
-			r.reject(c, "", "forbidden", "all-hands view is only available in all-bot matches")
+	if req.Mode == "all" && !r.allBots() {
+		r.reject(c, "", "forbidden", "all-hands view is only available in all-bot matches")
+		return
+	}
+	if r.state != nil {
+		if _, err := sp.ProjectSpectator(r.state, req.Mode); err != nil {
+			r.reject(c, "", "invalid_mode", "invalid spectator mode")
 			return
 		}
-	default:
-		r.reject(c, "", "invalid_mode", "invalid spectator mode")
-		return
+	} else {
+		gameID := r.rules.ID()
+		allowed := req.Mode == "hidden" || req.Mode == "all" || req.Mode == r.defaultSpectatorView() ||
+			(gameID == "guandan" && req.Mode == "team1") || (gameID == "doudizhu" && req.Mode == "peasants")
+		if !allowed {
+			r.reject(c, "", "invalid_mode", "invalid spectator mode")
+			return
+		}
 	}
 	c.spectatorView = req.Mode
 	r.broadcastRoom()
@@ -554,13 +588,10 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 		r.reject(c, "", "forbidden", "only the host can start a waiting room")
 		return
 	}
-	if !r.seatsFull() {
+	seats := r.occupiedSeats()
+	if len(seats) < r.rules.MinPlayers() || len(seats) > r.rules.MaxPlayers() {
 		r.reject(c, "", "not_enough_players", "not enough occupied seats")
 		return
-	}
-	seats := make([]engine.SeatID, len(r.seats))
-	for i, s := range r.seats {
-		seats[i] = s.SeatID
 	}
 	seed := make([]byte, 32)
 	if _, err := rand.Read(seed); err != nil {
@@ -615,8 +646,14 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 	r.maybeTriggerBots(ctx)
 }
 
-func (r *room) seatsFull() bool {
-	return !slices.ContainsFunc(r.seats, func(s protocol.Seat) bool { return s.UserID == "" && s.Type != botSeat })
+func (r *room) occupiedSeats() []engine.SeatID {
+	seats := make([]engine.SeatID, 0, len(r.seats))
+	for _, s := range r.seats {
+		if s.UserID != "" || s.Type == botSeat {
+			seats = append(seats, s.SeatID)
+		}
+	}
+	return seats
 }
 
 func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessage) {
@@ -631,11 +668,12 @@ func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessa
 		r.reject(c, "", "invalid_rematch", "invalid rematch options")
 		return
 	}
-	if req.AutoStart && !r.seatsFull() {
+	if req.AutoStart && len(r.occupiedSeats()) < r.rules.MinPlayers() {
 		r.reject(c, "", "not_enough_players", "not enough occupied seats")
 		return
 	}
 	r.cancelBots()
+	r.cancelHints()
 	r.status, r.control.Paused = waiting, false
 	r.state, r.version, r.result, r.clock = nil, 0, nil, nil
 	r.event, r.lastActionID, r.idleSince = nil, "", time.Time{}
@@ -729,7 +767,8 @@ func (r *room) resign(ctx context.Context, c *ClientConn) {
 	if r.settle(ctx, time.Now(), c) {
 		return
 	}
-	result := &engine.GameResult{Finished: true, Reason: "resign", Winners: r.opponentsOf(c.seatID)}
+	winners, meta := r.opponentsOf(c.seatID)
+	result := &engine.GameResult{Finished: true, Reason: "resign", Winners: winners, Meta: meta}
 	event, err := json.Marshal(map[string]string{"type": "resign", "seatId": string(c.seatID)})
 	if err != nil {
 		r.internalError(c, "", err)
@@ -745,7 +784,12 @@ func (r *room) resign(ctx context.Context, c *ClientConn) {
 // out. In four-seat team games (guandan, seats 0/2 vs 1/3) only the opposing
 // team wins; the loser's partner is not credited. In other games every other
 // occupied seat wins.
-func (r *room) opponentsOf(loser engine.SeatID) []engine.SeatID {
+func (r *room) opponentsOf(loser engine.SeatID) ([]engine.SeatID, json.RawMessage) {
+	if resolver, ok := r.rules.(engine.ResignResolver); ok && r.state != nil {
+		if result := resolver.ResolveResign(r.state, loser); result != nil {
+			return result.Winners, result.Meta
+		}
+	}
 	loserIdx := 0
 	if s := r.seat(loser); s != nil {
 		loserIdx = s.Index
@@ -761,7 +805,7 @@ func (r *room) opponentsOf(loser engine.SeatID) []engine.SeatID {
 		}
 		winners = append(winners, s.SeatID)
 	}
-	return winners
+	return winners, nil
 }
 
 func (r *room) persistence(control roomControl) (players, controlJSON json.RawMessage, err error) {
@@ -815,6 +859,7 @@ func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState,
 		return
 	}
 	r.cancelBots()
+	r.cancelHints()
 	if tr.Status == playing && nextClock != nil {
 		// The next seat starts losing time when the move is committed.
 		nextClock.Resume(time.Now())
@@ -861,11 +906,10 @@ func (r *room) settle(ctx context.Context, now time.Time, c *ClientConn) bool {
 	return true
 }
 
-// finishTimeout ends the match with reason "timeout": every occupied seat other
-// than the one that ran out of time wins. The result and the drained clock are
-// committed atomically.
+// finishTimeout commits the resolved result and drained clock together.
 func (r *room) finishTimeout(ctx context.Context, c *ClientConn, seat engine.SeatID) {
-	result := &engine.GameResult{Finished: true, Reason: "timeout", Winners: r.opponentsOf(seat)}
+	winners, meta := r.opponentsOf(seat)
+	result := &engine.GameResult{Finished: true, Reason: "timeout", Winners: winners, Meta: meta}
 	event, err := json.Marshal(map[string]string{"type": "timeout", "seatId": string(seat)})
 	if err != nil {
 		r.internalError(c, "", err)
@@ -918,6 +962,7 @@ func (r *room) setPaused(ctx context.Context, c *ClientConn, paused bool) {
 		return
 	}
 	r.cancelBots()
+	r.cancelHints()
 	if !paused && nextClock != nil {
 		nextClock.Resume(time.Now())
 	}
@@ -996,6 +1041,7 @@ func (r *room) takeover(ctx context.Context, c *ClientConn, payload json.RawMess
 		return
 	}
 	r.cancelBots()
+	r.cancelHints()
 	r.seats = seats
 	r.bindPlayer(c, seat)
 	r.downgradeSpectatorViews()
@@ -1010,6 +1056,107 @@ func (r *room) cancelBots() {
 	}
 	clear(r.botCancels)
 	r.botGen++
+}
+
+func (r *room) cancelHints() {
+	for _, cancel := range r.hintCancels {
+		cancel()
+	}
+	clear(r.hintCancels)
+}
+
+func (r *room) cancelHint(seat engine.SeatID) {
+	if cancel := r.hintCancels[seat]; cancel != nil {
+		cancel()
+		delete(r.hintCancels, seat)
+	}
+}
+
+func (r *room) requestHint(ctx context.Context, c *ClientConn, frame protocol.WSEnvelope) {
+	if r.status != playing || r.control.Paused || r.state == nil {
+		r.reject(c, frame.ActionID, "not_playing", "game is not accepting hints")
+		return
+	}
+	if c.role != player || c.seatID == "" {
+		r.reject(c, frame.ActionID, "forbidden", "only players can request hints")
+		return
+	}
+	if !slices.Contains(r.state.ActivePlayers(), c.seatID) {
+		r.reject(c, frame.ActionID, "not_your_turn", "only an active seat can request a hint")
+		return
+	}
+	if frame.ExpectedVersion != nil && *frame.ExpectedVersion != r.version {
+		r.reject(c, frame.ActionID, "version_conflict", "game state has advanced")
+		return
+	}
+	now := time.Now()
+	if r.settle(ctx, now, c) {
+		return
+	}
+	view, err := r.rules.Project(r.state, c.seatID)
+	if err != nil {
+		r.internalError(c, frame.ActionID, err)
+		return
+	}
+	legal, err := r.rules.LegalActions(r.state, c.seatID)
+	if err != nil {
+		r.internalError(c, frame.ActionID, err)
+		return
+	}
+	req := bot.DecideRequest{
+		GameID: r.rules.ID(), SeatID: c.seatID, View: view, LegalActions: legal, Level: 3,
+	}
+	if r.clock != nil {
+		req.TimeLeftMs = r.clock.Snapshot(now).RemainingMs[c.seatID]
+	}
+	var b bot.Bot = bot.FallbackBot{}
+	if r.bots != nil {
+		b = r.bots.Lookup(req.GameID)
+	}
+	r.cancelHint(c.seatID)
+	hintCtx, cancel := context.WithCancel(ctx)
+	r.hintCancels[c.seatID] = cancel
+	cmd := roomCommand{kind: "hint_result", conn: c, seatID: c.seatID, version: r.version, hintCtx: hintCtx, frame: frame}
+	go r.analyzeHint(b, req, cmd)
+}
+
+func (r *room) analyzeHint(b bot.Bot, req bot.DecideRequest, cmd roomCommand) {
+	budget, cancel := context.WithTimeout(cmd.hintCtx, 2500*time.Millisecond)
+	defer cancel()
+	if analyzer, ok := b.(bot.HintAnalyzer); ok {
+		cmd.hint, cmd.botErr = analyzer.Analyze(budget, req, 3)
+	} else {
+		var line bot.HintLine
+		line.Action, cmd.botErr = b.Decide(budget, req)
+		// A chess fallback still needs coordinates for the board overlay.
+		var move struct {
+			UCI string `json:"uci"`
+		}
+		if json.Unmarshal(line.Action, &move) == nil {
+			line.UCI = move.UCI
+		}
+		cmd.hint = bot.HintResult{Engine: b.Name(), Lines: []bot.HintLine{line}}
+	}
+	if err := budget.Err(); err != nil {
+		cmd.botErr = err
+	}
+	r.submit(cmd.hintCtx, cmd)
+}
+
+func (r *room) handleHintResult(cmd roomCommand) {
+	c := cmd.conn
+	if cmd.hintCtx.Err() != nil || !r.current(c) || r.status != playing || r.control.Paused ||
+		cmd.version != r.version || c.seatID != cmd.seatID {
+		return
+	}
+	r.cancelHint(cmd.seatID)
+	if cmd.botErr != nil || len(cmd.hint.Lines) == 0 {
+		r.reject(c, cmd.frame.ActionID, "hint_unavailable", "no analysis is available for this position")
+		return
+	}
+	r.send(c, protocol.StateFrame{Type: "game.hint", RoomID: r.id, Payload: protocol.GameHint{
+		Version: cmd.version, Engine: cmd.hint.Engine, Depth: cmd.hint.Depth, Lines: cmd.hint.Lines,
+	}})
 }
 
 func (r *room) maybeTriggerBots(ctx context.Context) {
