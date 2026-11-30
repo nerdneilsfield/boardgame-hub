@@ -1,14 +1,22 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { createRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
 import type { GameId, GuandanConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
 import { Button } from "../components/Button"
+import { PrefsToolbar } from "../components/PrefsToolbar"
+import { poeticRoomName, poeticRoomSubtitle, randomPoeticNickname } from "../utils/poeticNames"
 
 export const GAME_LABELS: Record<GameId, string> = {
   chess: "国际象棋",
   xiangqi: "中国象棋",
   guandan: "掼蛋",
+}
+
+const GAME_BADGES: Record<GameId, { short: string; className: string }> = {
+  chess: { short: "国象", className: "bg-amber-100 text-amber-900" },
+  xiangqi: { short: "象棋", className: "bg-red-100 text-red-800" },
+  guandan: { short: "掼蛋", className: "bg-emerald-100 text-emerald-800" },
 }
 
 const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
@@ -45,11 +53,11 @@ const STATUS_LABELS: Record<RoomSummary["status"], string> = {
   aborted: "已中止",
 }
 
-const PRESETS: { label: string; value: TimeControl | null }[] = [
-  { label: "不限时", value: null },
-  { label: "3+2", value: { initialMs: 180_000, incrementMs: 2_000 } },
-  { label: "10+5", value: { initialMs: 600_000, incrementMs: 5_000 } },
-  { label: "30+0", value: { initialMs: 1_800_000, incrementMs: 0 } },
+const PRESETS: { label: string; hint: string; value: TimeControl | null }[] = [
+  { label: "不限时", hint: "休闲对局", value: null },
+  { label: "3+2 快棋", hint: "3 分钟 · 每步加 2 秒", value: { initialMs: 180_000, incrementMs: 2_000 } },
+  { label: "10+5 常规", hint: "10 分钟 · 每步加 5 秒", value: { initialMs: 600_000, incrementMs: 5_000 } },
+  { label: "30+0 慢棋", hint: "30 分钟 · 无加秒", value: { initialMs: 1_800_000, incrementMs: 0 } },
 ]
 
 function sameTimeControl(a: TimeControl | null, b: TimeControl | null): boolean {
@@ -63,10 +71,313 @@ function formatTime(createdAt: number | undefined): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
 }
 
+/** 对局 ID → 亭名所用的基础房间号：`R-xxxx-M1` 与 `R-xxxx-M2` 归入同一座亭。 */
+function pavilionKey(matchId: string): string {
+  const parts = matchId.split("-")
+  return parts.length > 2 ? parts.slice(0, 2).join("-") : matchId
+}
+
 export function navigate(path: string): void {
   window.history.pushState(null, "", path)
   window.dispatchEvent(new PopStateEvent("popstate"))
 }
+
+/* ---------- 掼蛋规则配置 ---------- */
+
+type GuandanPreset = "standard" | "jiangsu" | "anhui" | "custom"
+type ShuffleMode = "standard" | "riffle" | "no_shuffle"
+type PassAMode = "standard" | "three_fail_reset" | "any_head"
+type ReturnMaxRank = 10 | 14
+
+/** 发送给 POST /api/rooms 的掼蛋规则；与 GuandanConfig 的扩展字段一一对应。 */
+interface GuandanSetup {
+  preset: GuandanPreset
+  roundsMode: GuandanConfig["roundsMode"]
+  startLevel: number
+  shuffleMode: ShuffleMode
+  tributeEnabled: boolean
+  returnMaxRank: ReturnMaxRank
+  wildcardEnabled: boolean
+  passAMode: PassAMode
+  mustPlayLevels: number[]
+  firstLeadMode: "random" | "seat0"
+}
+
+const RANK_LABEL: Record<number, string> = { 11: "J", 12: "Q", 13: "K", 14: "A" }
+const rankName = (r: number) => RANK_LABEL[r] ?? String(r)
+const START_LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+const MUST_PLAY_OPTIONS = [2, 5, 10, 14]
+
+const PRESET_DEFS: Record<Exclude<GuandanPreset, "custom">, { label: string; tagline: string; detail: string; setup: Omit<GuandanSetup, "preset"> }> = {
+  standard: {
+    label: "国标竞技",
+    tagline: "正式比赛规则",
+    detail: "升级赛 2→A · 标准随机 · 标准进贡（还贡 ≤10）· 队友非末游过 A",
+    setup: {
+      roundsMode: "upgrade",
+      startLevel: 2,
+      shuffleMode: "standard",
+      tributeEnabled: true,
+      returnMaxRank: 10,
+      wildcardEnabled: true,
+      passAMode: "standard",
+      mustPlayLevels: [],
+      firstLeadMode: "random",
+    },
+  },
+  jiangsu: {
+    label: "江苏传统",
+    tagline: "线下牌桌口味",
+    detail: "升级赛 2→A · 模拟实牌轻洗 · 必打 2/5/10/A · 3 次过 A 不过打回 2",
+    setup: {
+      roundsMode: "upgrade",
+      startLevel: 2,
+      shuffleMode: "riffle",
+      tributeEnabled: true,
+      returnMaxRank: 10,
+      wildcardEnabled: true,
+      passAMode: "three_fail_reset",
+      mustPlayLevels: [2, 5, 10, 14],
+      firstLeadMode: "random",
+    },
+  },
+  anhui: {
+    label: "安徽休闲",
+    tagline: "轻松炸弹场",
+    detail: "升级赛 2→A · 不洗牌炸弹场 · 免进贡 · 头游即过 A",
+    setup: {
+      roundsMode: "upgrade",
+      startLevel: 2,
+      shuffleMode: "no_shuffle",
+      tributeEnabled: false,
+      returnMaxRank: 10,
+      wildcardEnabled: true,
+      passAMode: "any_head",
+      mustPlayLevels: [],
+      firstLeadMode: "random",
+    },
+  },
+}
+
+const SHUFFLE_DEFS: { id: ShuffleMode; label: string; hint: string; emoji?: string }[] = [
+  { id: "standard", label: "标准随机", hint: "完全均匀洗牌" },
+  { id: "riffle", label: "模拟实牌轻洗", hint: "贴近线下手洗的牌型分布" },
+  { id: "no_shuffle", label: "不洗牌 · 炸弹场", hint: "牌型成团，高概率出炸弹与同花顺", emoji: "🔥" },
+]
+
+const PASS_A_DEFS: { id: PassAMode; label: string }[] = [
+  { id: "standard", label: "国标（队友非末游）" },
+  { id: "three_fail_reset", label: "江苏（3 次不过打回 2）" },
+  { id: "any_head", label: "休闲（头游即过 A）" },
+]
+
+const fromPreset = (preset: Exclude<GuandanPreset, "custom">): GuandanSetup => ({ preset, ...PRESET_DEFS[preset].setup })
+
+/** 当前设置若与某预设完全一致，则视为该预设；否则为 custom。 */
+function detectPreset(s: GuandanSetup): GuandanPreset {
+  if (s.preset !== "custom") {
+    const ref = PRESET_DEFS[s.preset].setup
+    if (sameSetup({ ...s, preset: "custom" }, { preset: "custom", ...ref })) return s.preset
+  }
+  for (const p of ["standard", "jiangsu", "anhui"] as const) {
+    if (sameSetup({ ...s, preset: "custom" }, { preset: "custom", ...PRESET_DEFS[p].setup })) return p
+  }
+  return "custom"
+}
+
+function sameSetup(a: GuandanSetup, b: GuandanSetup): boolean {
+  return (
+    a.roundsMode === b.roundsMode &&
+    a.startLevel === b.startLevel &&
+    a.shuffleMode === b.shuffleMode &&
+    a.tributeEnabled === b.tributeEnabled &&
+    a.returnMaxRank === b.returnMaxRank &&
+    a.wildcardEnabled === b.wildcardEnabled &&
+    a.passAMode === b.passAMode &&
+    a.firstLeadMode === b.firstLeadMode &&
+    a.mustPlayLevels.length === b.mustPlayLevels.length &&
+    a.mustPlayLevels.every((v, i) => v === b.mustPlayLevels[i])
+  )
+}
+
+/** 修改任一高级项后自动切到 custom（除非恰好回到某预设）。 */
+function patchSetup(prev: GuandanSetup, patch: Partial<GuandanSetup>): GuandanSetup {
+  const next: GuandanSetup = { ...prev, ...patch, preset: "custom" }
+  return { ...next, preset: detectPreset(next) }
+}
+
+/* ---------- 视觉组件 ---------- */
+
+/** 换雅号按钮的小笔触图标。 */
+function BrushIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={className} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+      <path d="M2.5 13.5c.6-2 1.6-3.1 2.6-3.6" />
+      <path d="M4 10.5c-.9-1.3-.4-2.6.7-3.2 1-.5 2 .1 2.6 1.1" />
+      <path d="M6.7 8.6 12.4 2.9c.6-.6 1.5-.6 2.1 0 .6.6.6 1.5 0 2.1L8.7 10.6" />
+    </svg>
+  )
+}
+
+function CrownCrest({ className = "h-9 w-9" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="crest-gold" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fde68a" />
+          <stop offset="1" stopColor="#d97706" />
+        </linearGradient>
+      </defs>
+      <circle cx="24" cy="24" r="22" fill="#1c1917" stroke="url(#crest-gold)" strokeWidth="2" />
+      <path
+        d="M12 30 13.5 17l6.5 5 4-8 4 8 6.5-5L36 30Z"
+        fill="url(#crest-gold)"
+        stroke="#78350f"
+        strokeWidth="1"
+        strokeLinejoin="round"
+      />
+      <rect x="12" y="31" width="24" height="3.5" rx="1" fill="url(#crest-gold)" stroke="#78350f" strokeWidth="1" />
+      <circle cx="13.5" cy="16" r="2" fill="#fde68a" />
+      <circle cx="24" cy="13" r="2" fill="#fde68a" />
+      <circle cx="34.5" cy="16" r="2" fill="#fde68a" />
+    </svg>
+  )
+}
+
+/** 国际象棋：王与后剪影。 */
+function ChessEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <defs>
+        <linearGradient id="emb-ivory" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fffbeb" />
+          <stop offset="1" stopColor="#d6d3d1" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="30" cy="44" rx="18" ry="3" fill="#000" opacity="0.25" />
+      <ellipse cx="58" cy="44" rx="14" ry="2.5" fill="#000" opacity="0.25" />
+      {/* 王 */}
+      <path d="M22 42h16l-2-6h-12Z M24 34h12l-2-10h-8Z M26 22h8l-1.5-8h-5Z" fill="url(#emb-ivory)" stroke="#78350f" strokeWidth="0.8" />
+      <path d="M30 6v8M26 9h8" stroke="#fbbf24" strokeWidth="2.2" strokeLinecap="round" />
+      {/* 后 */}
+      <path d="M50 42h16l-2-6h-12Z M52 34h12l-3-12h-6Z M55 20h6l-2-10-1 3-1-3Z" fill="url(#emb-ivory)" stroke="#78350f" strokeWidth="0.8" />
+      <circle cx="58" cy="9" r="1.8" fill="#fbbf24" />
+    </svg>
+  )
+}
+
+/** 中国象棋：红底描金印章「帥」。 */
+function XiangqiEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <defs>
+        <radialGradient id="emb-seal" cx="50%" cy="40%" r="65%">
+          <stop offset="0" stopColor="#fca5a5" />
+          <stop offset="1" stopColor="#991b1b" />
+        </radialGradient>
+      </defs>
+      <ellipse cx="40" cy="44" rx="22" ry="3" fill="#000" opacity="0.25" />
+      <circle cx="40" cy="23" r="20" fill="url(#emb-seal)" stroke="#fbbf24" strokeWidth="2" />
+      <circle cx="40" cy="23" r="16.5" fill="none" stroke="#fef3c7" strokeWidth="0.8" opacity="0.8" />
+      <text
+        x="40"
+        y="24"
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontSize="22"
+        fontWeight="700"
+        fill="#fef3c7"
+        style={{ fontFamily: '"Noto Serif SC", "Songti SC", "STKaiti", "KaiTi", serif' }}
+      >
+        帥
+      </text>
+    </svg>
+  )
+}
+
+/** 掼蛋：扇形 A 与红桃级牌「配」。 */
+function GuandanEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <ellipse cx="40" cy="44" rx="22" ry="3" fill="#000" opacity="0.25" />
+      <g transform="rotate(-14 30 34)">
+        <rect x="20" y="12" width="20" height="28" rx="3" fill="#fff" stroke="#a16207" strokeWidth="1" />
+        <text x="30" y="22" textAnchor="middle" fontSize="10" fontWeight="700" fill="#111827">
+          A
+        </text>
+        <text x="30" y="36" textAnchor="middle" fontSize="14" fill="#111827">
+          ♠
+        </text>
+      </g>
+      <g transform="rotate(12 52 34)">
+        <rect x="42" y="12" width="20" height="28" rx="3" fill="#fff" stroke="#a16207" strokeWidth="1" />
+        <text x="52" y="22" textAnchor="middle" fontSize="10" fontWeight="700" fill="#dc2626">
+          10
+        </text>
+        <text x="52" y="36" textAnchor="middle" fontSize="14" fill="#dc2626">
+          ♥
+        </text>
+        <circle cx="59" cy="15" r="5.5" fill="#fbbf24" stroke="#92400e" strokeWidth="0.8" />
+        <text x="59" y="15.6" textAnchor="middle" dominantBaseline="central" fontSize="7" fontWeight="700" fill="#78350f">
+          配
+        </text>
+      </g>
+    </svg>
+  )
+}
+
+const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => ReactNode; banner: string; glow: string }[] = [
+  {
+    id: "chess",
+    title: "国际象棋",
+    tagline: "8×8 经典博弈 · Stockfish 强力引擎",
+    emblem: ChessEmblem,
+    banner: "from-amber-900 via-amber-800 to-stone-900",
+    glow: "ring-amber-400",
+  },
+  {
+    id: "xiangqi",
+    title: "中国象棋",
+    tagline: "楚河汉界 · Pikafish NNUE 引擎",
+    emblem: XiangqiEmblem,
+    banner: "from-red-900 via-red-800 to-stone-900",
+    glow: "ring-amber-400",
+  },
+  {
+    id: "guandan",
+    title: "掼蛋",
+    tagline: "两副牌组队升级 · 逢人配 & 炸弹场",
+    emblem: GuandanEmblem,
+    banner: "from-emerald-900 via-emerald-800 to-stone-900",
+    glow: "ring-amber-400",
+  },
+]
+
+function GameBadge({ gameId }: { gameId: GameId }) {
+  const b = GAME_BADGES[gameId] ?? { short: gameId, className: "bg-gray-100 text-gray-700" }
+  return <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${b.className}`}>{b.short}</span>
+}
+
+/** 可选中的药丸按钮。 */
+function Pill({ active, onClick, children, title }: { active: boolean; onClick: () => void; children: ReactNode; title?: string }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] ${
+        active
+          ? "border-amber-500 bg-amber-50 text-amber-900 shadow-sm ring-1 ring-amber-400/60"
+          : "border-gray-300/90 bg-white/90 text-gray-700 hover:border-amber-400/70 hover:bg-amber-50/50"
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
+
+/* ---------- 页面 ---------- */
 
 export function Lobby() {
   const guest = useSession((s) => s.guest)
@@ -79,7 +390,8 @@ export function Lobby() {
   const [matches, setMatches] = useState<MatchSummary[]>([])
   const [matchesError, setMatchesError] = useState<string | null>(null)
   const [gameId, setGameId] = useState<GameId>("chess")
-  const [roundsMode, setRoundsMode] = useState<GuandanConfig["roundsMode"]>("upgrade")
+  const [guandan, setGuandan] = useState<GuandanSetup>(() => fromPreset("standard"))
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [timeControl, setTimeControl] = useState<TimeControl | null>(PRESETS[0]!.value)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -120,11 +432,14 @@ export function Lobby() {
     return () => window.clearInterval(timer)
   }, [])
 
-  const buildRequest = () => ({
-    gameId,
-    config: gameId === "guandan" ? { roundsMode } : undefined,
-    timeControl: gameId === "guandan" ? null : timeControl,
-  })
+  const buildRequest = () => {
+    if (gameId !== "guandan") {
+      return { gameId, config: undefined, timeControl }
+    }
+    // 字段与 GuandanConfig 扩展一一对应；types.ts 更新前先以兼容方式传入。
+    const config: GuandanConfig & Omit<GuandanSetup, "roundsMode"> = guandan
+    return { gameId, config, timeControl: null }
+  }
 
   const handleCreate = async () => {
     if (!guest || creating) return
@@ -152,96 +467,349 @@ export function Lobby() {
     }
   }
 
+  const toggleMustPlay = (level: number) => {
+    const has = guandan.mustPlayLevels.includes(level)
+    const next = has ? guandan.mustPlayLevels.filter((v) => v !== level) : [...guandan.mustPlayLevels, level].sort((a, b) => a - b)
+    setGuandan((prev) => patchSetup(prev, { mustPlayLevels: next }))
+  }
+
+  const currentCard = GAME_CARDS.find((c) => c.id === gameId)!
+
   return (
-    <div className="mx-auto max-w-4xl px-4 py-6">
-      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-gray-900">Boardgame Hub</h1>
-        <div className="flex items-center gap-2">
-          <input
-            value={nickname}
-            onChange={(e) => setNicknameInput(e.target.value)}
-            maxLength={24}
-            placeholder="昵称"
-            aria-label="昵称"
-            className="w-36 rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none"
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!nickname.trim() || nickname.trim() === guest?.nickname}
-            onClick={() => void setNickname(nickname)}
-          >
-            保存昵称
-          </Button>
+    <div className="mx-auto max-w-5xl px-4 py-6">
+      {/* 顶栏 */}
+      <header className="relative mb-8 overflow-hidden rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" aria-hidden="true" />
+        <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <CrownCrest />
+            <div>
+              <h1 className="text-2xl font-bold tracking-wide text-amber-50">Boardgame Hub</h1>
+              <p className="text-xs text-amber-200/80">桌面棋牌雅室 · 好友联机 / 强力 AI</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={nickname}
+              onChange={(e) => setNicknameInput(e.target.value)}
+              maxLength={24}
+              placeholder="昵称"
+              aria-label="昵称"
+              className="w-36 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-sm text-white placeholder:text-white/50 focus:border-amber-400 focus:outline-none"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!nickname.trim() || nickname.trim() === guest?.nickname}
+              onClick={() => void setNickname(nickname)}
+            >
+              保存昵称
+            </Button>
+            <button
+              type="button"
+              title="随机更换古风诗词雅号"
+              aria-label="随机更换古风诗词雅号"
+              onClick={() => {
+                const next = randomPoeticNickname(nickname)
+                setNicknameInput(next)
+                void setNickname(next)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2.5 py-1.5 text-sm font-medium text-amber-50 transition-all duration-150 hover:border-amber-400/70 hover:bg-white/20 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <BrushIcon />
+              换雅号
+            </button>
+            <Button size="sm" variant="secondary" onClick={() => navigate("/learn")}>
+              规则教程
+            </Button>
+            <PrefsToolbar />
+          </div>
         </div>
       </header>
 
-      <section className="mb-8 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-        <h2 className="mb-3 text-lg font-semibold text-gray-900">创建房间</h2>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="text-sm text-gray-700">
-            游戏
-            <select
-              value={gameId}
-              onChange={(e) => setGameId(e.target.value as GameId)}
-              className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2"
-            >
-              <option value="chess">国际象棋</option>
-              <option value="xiangqi">中国象棋</option>
-              <option value="guandan">掼蛋</option>
-            </select>
-          </label>
-          {gameId === "guandan" ? (
-            <div className="text-sm text-gray-700 sm:col-span-2">
-              赛制
-              <div className="mt-1 flex flex-wrap gap-2">
+      {/* 游戏选择 */}
+      <section className="mb-8">
+        <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {GAME_CARDS.map((card) => {
+            const selected = card.id === gameId
+            return (
+              <div
+                key={card.id}
+                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg ${
+                  selected ? `border-transparent ring-2 ${card.glow} ring-offset-2 shadow-xl` : "border-gray-200 hover:border-amber-300/60"
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setGameId(card.id)}
+                  className="flex flex-1 flex-col text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
+                >
+                  <div className={`relative bg-gradient-to-br ${card.banner} px-4 pb-10 pt-5`}>
+                    <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_80%_20%,rgba(255,255,255,0.14),transparent_50%)]" aria-hidden="true" />
+                    <div className="relative flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
+                      <card.emblem />
+                    </div>
+                    {selected && (
+                      <span className="absolute right-3 top-3 rounded-full bg-amber-400 px-2.5 py-0.5 text-xs font-bold text-amber-950 shadow">
+                        已选
+                      </span>
+                    )}
+                  </div>
+                  <div className="-mt-6 flex flex-1 flex-col px-4 pb-2 pt-0">
+                    <h3 className="text-lg font-bold text-gray-900">{card.title}</h3>
+                    <p className="mt-1 flex-1 text-sm text-gray-600">{card.tagline}</p>
+                  </div>
+                </button>
+                <div className="px-4 pb-4">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/learn/${card.id}`)}
+                    className="text-sm font-medium text-amber-700 hover:text-amber-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
+                  >
+                    查看规则 →
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* 配置面板 */}
+      <section className="mb-8 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-gray-900">
+            创建房间 · <span className="text-amber-800">{currentCard.title}</span>
+          </h2>
+          <button type="button" onClick={() => navigate(`/learn/${gameId}`)} className="text-sm text-blue-600 hover:text-blue-800 hover:underline">
+            查看《{GAME_LABELS[gameId]}》规则教程 →
+          </button>
+        </div>
+
+        {gameId !== "guandan" ? (
+          <div>
+            <p className="mb-2 text-sm font-medium text-gray-700">时间控制</p>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {PRESETS.map((p) => {
+                const active = sameTimeControl(timeControl, p.value)
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTimeControl(p.value)}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.98] ${
+                      active ? "border-amber-500 bg-amber-50 shadow-sm ring-1 ring-amber-400/60" : "border-gray-300/90 bg-white/90 hover:border-amber-400/70 hover:bg-amber-50/50"
+                    }`}
+                  >
+                    <div className={`text-sm font-semibold ${active ? "text-amber-900" : "text-gray-900"}`}>{p.label}</div>
+                    <div className="text-xs text-gray-500">{p.hint}</div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* 预设 */}
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">地方规则方案</p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {(Object.keys(PRESET_DEFS) as (keyof typeof PRESET_DEFS)[]).map((id) => {
+                  const def = PRESET_DEFS[id]
+                  const active = guandan.preset === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setGuandan(fromPreset(id))}
+                      className={`relative rounded-xl border px-3.5 py-3 text-left transition-all duration-150 active:scale-[0.98] ${
+                        active ? "border-amber-500 bg-amber-50 shadow-sm ring-1 ring-amber-400/60" : "border-gray-300/90 bg-white/90 hover:border-amber-400/70 hover:bg-amber-50/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-sm font-bold ${active ? "text-amber-900" : "text-gray-900"}`}>{def.label}</span>
+                        <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-600">{def.tagline}</span>
+                      </div>
+                      <p className="mt-1 text-xs leading-5 text-gray-600">{def.detail}</p>
+                    </button>
+                  )
+                })}
+                {guandan.preset === "custom" && (
+                  <div className="flex items-center rounded-xl border border-dashed border-amber-400 bg-amber-50/60 px-3.5 py-3 text-sm text-amber-900 md:col-span-3">
+                    当前为自定义方案：已在预设基础上手动调整，创建时按下方所有设置生效。
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 洗牌模式 */}
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">洗牌模式</p>
+              <div className="flex flex-wrap gap-2">
+                {SHUFFLE_DEFS.map((s) => (
+                  <Pill key={s.id} active={guandan.shuffleMode === s.id} onClick={() => setGuandan((prev) => patchSetup(prev, { shuffleMode: s.id }))} title={s.hint}>
+                    {s.emoji && <span className="mr-1">{s.emoji}</span>}
+                    {s.label}
+                    <span className="ml-1.5 hidden text-xs font-normal text-gray-500 sm:inline">{s.hint}</span>
+                  </Pill>
+                ))}
+              </div>
+            </div>
+
+            {/* 赛制 */}
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">赛制</p>
+              <div className="flex flex-wrap gap-2">
                 {(
                   [
                     ["upgrade", "升级赛（2→A）"],
                     ["single", "单局快速"],
                   ] as const
                 ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setRoundsMode(mode)}
-                    className={`rounded-md border px-3 py-2 text-sm ${
-                      roundsMode === mode ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 hover:bg-gray-50"
-                    }`}
-                  >
+                  <Pill key={mode} active={guandan.roundsMode === mode} onClick={() => setGuandan((prev) => patchSetup(prev, { roundsMode: mode }))}>
                     {label}
-                  </button>
+                  </Pill>
                 ))}
               </div>
             </div>
-          ) : (
-            <div className="text-sm text-gray-700 sm:col-span-2">
-              时间控制
-              <div className="mt-1 flex flex-wrap gap-2">
-                {PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={() => setTimeControl(p.value)}
-                    className={`rounded-md border px-3 py-2 text-sm ${
-                      sameTimeControl(timeControl, p.value) ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 hover:bg-gray-50"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
+
+            {/* 高级微调 */}
+            <div className="rounded-xl border border-gray-200 bg-gray-50/60">
+              <button
+                type="button"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-gray-800"
+              >
+                <span>高级地方规则微调</span>
+                <span className={`text-gray-500 transition-transform duration-200 ${advancedOpen ? "rotate-180" : ""}`}>▾</span>
+              </button>
+              {advancedOpen && (
+                <div className="space-y-5 border-t border-gray-200 px-4 py-4">
+                  <Field label="起始级牌">
+                    <div className="flex flex-wrap gap-1.5">
+                      {START_LEVELS.map((lv) => (
+                        <button
+                          key={lv}
+                          type="button"
+                          aria-pressed={guandan.startLevel === lv}
+                          onClick={() => setGuandan((prev) => patchSetup(prev, { startLevel: lv }))}
+                          className={`h-8 min-w-8 rounded-md border px-2 text-sm font-semibold transition-all active:scale-[0.97] ${
+                            guandan.startLevel === lv ? "border-amber-500 bg-amber-100 text-amber-900" : "border-gray-300 bg-white text-gray-800 hover:border-amber-400"
+                          }`}
+                        >
+                          {rankName(lv)}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+
+                  <Field label="进贡设置">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Pill active={guandan.tributeEnabled} onClick={() => setGuandan((prev) => patchSetup(prev, { tributeEnabled: true }))}>
+                        开启进贡
+                      </Pill>
+                      <Pill active={!guandan.tributeEnabled} onClick={() => setGuandan((prev) => patchSetup(prev, { tributeEnabled: false }))}>
+                        免进贡
+                      </Pill>
+                      {guandan.tributeEnabled && (
+                        <span className="ml-2 inline-flex items-center gap-2 text-xs text-gray-600">
+                          还贡上限
+                          {(
+                            [
+                              [10, "国标 ≤10"],
+                              [14, "不限点数（非王）"],
+                            ] as const
+                          ).map(([v, label]) => (
+                            <Pill key={v} active={guandan.returnMaxRank === v} onClick={() => setGuandan((prev) => patchSetup(prev, { returnMaxRank: v }))}>
+                              {label}
+                            </Pill>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                  </Field>
+
+                  <Field label="过 A 规则">
+                    <div className="flex flex-wrap gap-2">
+                      {PASS_A_DEFS.map((p) => (
+                        <Pill key={p.id} active={guandan.passAMode === p.id} onClick={() => setGuandan((prev) => patchSetup(prev, { passAMode: p.id }))}>
+                          {p.label}
+                        </Pill>
+                      ))}
+                    </div>
+                  </Field>
+
+                  <Field label="必打级牌" hint="到达这些级牌时必须停留，不能跳过">
+                    <div className="flex flex-wrap gap-1.5">
+                      {MUST_PLAY_OPTIONS.map((lv) => {
+                        const on = guandan.mustPlayLevels.includes(lv)
+                        return (
+                          <button
+                            key={lv}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => toggleMustPlay(lv)}
+                            className={`h-8 min-w-8 rounded-md border px-2 text-sm font-semibold transition-all active:scale-[0.97] ${
+                              on ? "border-emerald-500 bg-emerald-100 text-emerald-900" : "border-gray-300 bg-white text-gray-800 hover:border-emerald-400"
+                            }`}
+                          >
+                            {rankName(lv)}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </Field>
+
+                  <Field label="逢人配（红桃级牌百搭）">
+                    <div className="flex flex-wrap gap-2">
+                      <Pill active={guandan.wildcardEnabled} onClick={() => setGuandan((prev) => patchSetup(prev, { wildcardEnabled: true }))}>
+                        开启
+                      </Pill>
+                      <Pill active={!guandan.wildcardEnabled} onClick={() => setGuandan((prev) => patchSetup(prev, { wildcardEnabled: false }))}>
+                        关闭
+                      </Pill>
+                    </div>
+                  </Field>
+
+                  <Field label="首局先手">
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["random", "随机翻牌先手"],
+                          ["seat0", "固定 1 号位"],
+                        ] as const
+                      ).map(([v, label]) => (
+                        <Pill key={v} active={guandan.firstLeadMode === v} onClick={() => setGuandan((prev) => patchSetup(prev, { firstLeadMode: v }))}>
+                          {label}
+                        </Pill>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-        {createError && <p className="mt-2 text-sm text-red-600">{createError}</p>}
-        <div className="mt-4">
+          </div>
+        )}
+
+        {createError && <p className="mt-3 text-sm text-red-600">{createError}</p>}
+        <div className="mt-5 flex flex-wrap items-center gap-3">
           <Button disabled={!guest || creating} onClick={() => void handleCreate()}>
             {creating ? "创建中…" : "创建并进入房间"}
           </Button>
+          {gameId === "guandan" && (
+            <span className="text-xs text-gray-500">
+              {guandan.preset === "custom" ? "自定义" : PRESET_DEFS[guandan.preset].label} · {SHUFFLE_DEFS.find((s) => s.id === guandan.shuffleMode)?.label} · 起打 {rankName(guandan.startLevel)}
+            </span>
+          )}
         </div>
       </section>
 
+      {/* 房间列表 */}
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-900">房间列表</h2>
@@ -253,47 +821,53 @@ export function Lobby() {
         {rooms.length === 0 ? (
           <p className="text-sm text-gray-500">暂无房间，创建一个开始对局吧。</p>
         ) : (
-          <ul className="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
-            {rooms.map((room) => (
-              <li key={room.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <span className="font-mono text-gray-900">{room.id}</span>
-                    <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700">
-                      {GAME_LABELS[room.gameId] ?? room.gameId}
-                    </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-xs ${
-                        room.status === "playing"
-                          ? "bg-green-100 text-green-800"
-                          : room.status === "waiting"
-                            ? "bg-yellow-100 text-yellow-800"
-                            : "bg-gray-100 text-gray-600"
-                      }`}
-                    >
-                      {STATUS_LABELS[room.status] ?? room.status}
-                    </span>
+          <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {rooms.map((room) => {
+              const full = room.humanCount + room.botCount >= room.seatCount
+              return (
+                <li key={room.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GameBadge gameId={room.gameId} />
+                      <span className="text-base font-semibold tracking-wide text-gray-900">{poeticRoomName(room.id)}</span>
+                      <span className="text-xs text-gray-500">{poeticRoomSubtitle(room.id)}</span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${
+                          room.status === "playing" ? "bg-green-100 text-green-800" : room.status === "waiting" ? "bg-yellow-100 text-yellow-800" : "bg-gray-100 text-gray-600"
+                        }`}
+                      >
+                        {room.status === "playing" && <span className="relative flex h-2 w-2">
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
+                          <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500" />
+                        </span>}
+                        {STATUS_LABELS[room.status] ?? room.status}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono text-gray-600 opacity-60">{room.id}</div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
+                      <span className="rounded-full bg-gray-100 px-2 py-0.5">
+                        {room.humanCount + room.botCount}/{room.seatCount} 座
+                      </span>
+                      <span>人类 {room.humanCount}</span>
+                      <span>· Bot {room.botCount}</span>
+                      <span>· 观战 {room.spectatorCount}</span>
+                      <span>· {formatTime(room.createdAt)}</span>
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-xs text-gray-500">
-                    人类 {room.humanCount} · Bot {room.botCount} · 观战 {room.spectatorCount} · {formatTime(room.createdAt)}
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  disabled={room.status !== "waiting" || room.humanCount + room.botCount >= room.seatCount}
-                  onClick={() => navigate(`/rooms/${room.id}?role=player`)}
-                >
-                  加入对局
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => navigate(`/rooms/${room.id}?role=spectator`)}>
-                  观战
-                </Button>
-              </li>
-            ))}
+                  <Button size="sm" disabled={room.status !== "waiting" || full} onClick={() => navigate(`/rooms/${room.id}?role=player`)}>
+                    加入对局
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => navigate(`/rooms/${room.id}?role=spectator`)}>
+                    观战
+                  </Button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>
 
+      {/* 历史对局 */}
       <section className="mt-8">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-900">历史对局 / 回放</h2>
@@ -305,30 +879,32 @@ export function Lobby() {
         {matches.length === 0 ? (
           <p className="text-sm text-gray-500">暂无历史对局。</p>
         ) : (
-          <ul className="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+          <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {matches.map((m) => {
               const replayable = m.status !== "playing"
               return (
-                <li key={m.id} className="flex flex-wrap items-center gap-3 px-4 py-3" data-match-id={m.id}>
+                <li key={m.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm" data-match-id={m.id}>
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="font-mono text-gray-900">{m.id}</span>
-                      <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700">{GAME_LABELS[m.gameId] ?? m.gameId}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GameBadge gameId={m.gameId} />
+                      <span className="text-base font-semibold tracking-wide text-gray-900">{poeticRoomName(pavilionKey(m.id))}</span>
+                      <span className="text-xs text-gray-500">{poeticRoomSubtitle(pavilionKey(m.id))}</span>
                       <span
-                        className={`rounded px-1.5 py-0.5 text-xs ${
+                        className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                           m.status === "playing" ? "bg-green-100 text-green-800" : m.status === "finished" ? "bg-gray-100 text-gray-600" : "bg-yellow-100 text-yellow-800"
                         }`}
                       >
                         {MATCH_STATUS_LABELS[m.status] ?? m.status}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-xs text-gray-500">
+                    <div className="mt-0.5 text-[11px] font-mono text-gray-600 opacity-60">{m.id}</div>
+                    <div className="mt-1.5 text-xs text-gray-500">
                       第 {m.version} 手
                       {gameOverReason(m.result?.reason, m.gameId) && <span> · {gameOverReason(m.result?.reason, m.gameId)}</span>}
                       {m.createdAt && <span> · {formatTime(m.createdAt)}</span>}
                     </div>
                   </div>
-                  <Button size="sm" disabled={!replayable} onClick={() => navigate(`/replay/${m.id}`)}>
+                  <Button size="sm" variant="secondary" disabled={!replayable} onClick={() => navigate(`/replay/${m.id}`)}>
                     回放
                   </Button>
                 </li>
@@ -337,6 +913,18 @@ export function Lobby() {
           </ul>
         )}
       </section>
+    </div>
+  )
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="grid gap-2 md:grid-cols-[140px_1fr] md:items-start">
+      <div>
+        <p className="text-sm font-medium text-gray-800">{label}</p>
+        {hint && <p className="text-xs text-gray-500">{hint}</p>}
+      </div>
+      <div>{children}</div>
     </div>
   )
 }

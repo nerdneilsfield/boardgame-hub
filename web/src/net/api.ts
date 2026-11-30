@@ -8,6 +8,7 @@ import type {
   RoomSummary,
   VersionInfo,
 } from "./types"
+import { randomPoeticNickname } from "../utils/poeticNames"
 
 const GUEST_KEY = "boardgame-hub.guest"
 
@@ -122,7 +123,7 @@ export async function getVersion(): Promise<VersionInfo> {
 }
 
 function randomNickname(): string {
-  return `游客${Math.random().toString(36).slice(2, 6)}`
+  return randomPoeticNickname(loadGuest()?.nickname)
 }
 
 export type { CreateRoomRequest, GameId, GuestIdentity, MatchSummary, MeResponse, ReplayResponse, RoomSummary, VersionInfo }

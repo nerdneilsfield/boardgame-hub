@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react"
+import "./store/prefs"
 import { VersionFooter } from "./components/VersionFooter"
 import type { Role } from "./net/types"
 import { Lobby } from "./pages/Lobby"
+import { Learn, parseLearnGame } from "./pages/Learn"
 import { Replay } from "./pages/Replay"
 import { Room } from "./pages/Room"
 
@@ -15,8 +17,10 @@ function usePathname(): string {
   return path
 }
 
-/** 轻量路径匹配：/ 、/rooms/:id、/replay/:id。 */
+/** 轻量路径匹配：/ 、/learn、/learn/:gameId、/rooms/:id、/replay/:id。 */
 function matchRoute(path: string) {
+  const learn = /^\/learn(?:\/([^/]+))?$/.exec(path)
+  if (learn) return { page: "learn" as const, id: learn[1] ? parseLearnGame(decodeURIComponent(learn[1])) : "chess" as const }
   const rooms = /^\/rooms\/([^/]+)$/.exec(path)
   if (rooms) return { page: "room" as const, id: decodeURIComponent(rooms[1]!) }
   const replay = /^\/replay\/([^/]+)$/.exec(path)
@@ -32,12 +36,13 @@ export function App() {
   let page: ReactNode
   if (route.page === "room") page = <Room roomId={route.id} role={role} />
   else if (route.page === "replay") page = <Replay matchId={route.id} />
+  else if (route.page === "learn") page = <Learn gameId={route.id} />
   else page = <Lobby />
 
   return (
-    <>
-      {page}
+    <div className="flex min-h-screen flex-col">
+      <div className="flex-1">{page}</div>
       <VersionFooter />
-    </>
+    </div>
   )
 }

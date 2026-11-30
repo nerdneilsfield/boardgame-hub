@@ -1,0 +1,40 @@
+import { LearnContent } from "../learn/LearnContent"
+import { PrefsToolbar } from "../components/PrefsToolbar"
+import type { GameId } from "../net/types"
+import { navigate } from "./Lobby"
+
+const VALID: GameId[] = ["chess", "xiangqi", "guandan"]
+
+/** 从 /learn 或 /learn/:gameId 解析当前游戏，非法值回落到 chess。 */
+export function parseLearnGame(segment: string | undefined): GameId {
+  return VALID.find((g) => g === segment) ?? "chess"
+}
+
+export function Learn({ gameId }: { gameId: GameId }) {
+  return (
+    <div className="mx-auto max-w-4xl px-4 py-6">
+      <header className="relative mb-6 overflow-hidden rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,rgba(251,191,36,0.18),transparent_55%)]" aria-hidden="true" />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("/")}
+              className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-sm text-amber-50 transition-colors hover:border-amber-400/70 hover:bg-white/15"
+            >
+              ← 返回大厅
+            </button>
+            <div>
+              <h1 className="text-2xl font-bold tracking-wide text-amber-50">规则与学习中心</h1>
+              <p className="text-xs text-amber-200/80">Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋</p>
+            </div>
+          </div>
+          <div className="rounded-xl border border-white/15 bg-white/10 p-2 backdrop-blur-sm">
+            <PrefsToolbar gameId={gameId} />
+          </div>
+        </div>
+      </header>
+      <LearnContent gameId={gameId} onSelectGame={(id) => navigate(`/learn/${id}`)} />
+    </div>
+  )
+}

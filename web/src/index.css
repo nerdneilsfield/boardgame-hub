@@ -5,3 +5,378 @@ body,
 #root {
   height: 100%;
 }
+
+/* 主题令牌：页面背景与文字由 <html data-theme> 驱动，默认走 warm。 */
+:root {
+  --page-bg: #f8f5ef;
+  --page-fg: #1e293b;
+  --accent: #92400e;
+}
+
+:root[data-theme="warm"] {
+  --page-bg: #f8f5ef;
+  --page-fg: #1e293b;
+  --accent: #92400e;
+}
+
+:root[data-theme="jade"] {
+  --page-bg: #f0f7f4;
+  --page-fg: #1f2937;
+  --accent: #0f766e;
+}
+
+:root[data-theme="dark"] {
+  --page-bg: #0f172a;
+  --page-fg: #e2e8f0;
+  --accent: #38bdf8;
+}
+
+body {
+  background-color: var(--page-bg);
+  color: var(--page-fg);
+  transition:
+    background-color 200ms ease,
+    color 200ms ease;
+}
+
+/* 暖色与青玉主题下的柔和页面底纹，避免纯色显得呆板。 */
+:root[data-theme="warm"] body {
+  background-image: radial-gradient(ellipse at 30% 0%, rgba(255, 245, 226, 0.9) 0%, rgba(248, 245, 239, 0) 60%),
+    radial-gradient(ellipse at 100% 100%, rgba(237, 228, 214, 0.55) 0%, rgba(248, 245, 239, 0) 55%);
+  background-attachment: fixed;
+}
+
+:root[data-theme="jade"] body {
+  background-image: radial-gradient(ellipse at 20% 0%, rgba(224, 242, 236, 0.85) 0%, rgba(240, 247, 244, 0) 62%),
+    radial-gradient(ellipse at 100% 100%, rgba(209, 231, 224, 0.5) 0%, rgba(240, 247, 244, 0) 55%);
+  background-attachment: fixed;
+}
+
+/* 暗夜主题：统一反色常见浅色面板与边框，保证对比度。 */
+:root[data-theme="dark"] body {
+  background-image: radial-gradient(ellipse at 25% 0%, rgba(56, 189, 248, 0.09) 0%, rgba(15, 23, 42, 0) 55%),
+    radial-gradient(ellipse at 90% 95%, rgba(59, 130, 246, 0.08) 0%, rgba(15, 23, 42, 0) 60%);
+  background-attachment: fixed;
+}
+
+:root[data-theme="dark"] .bg-white {
+  background-color: #1e293b;
+}
+
+:root[data-theme="dark"] .bg-gray-50 {
+  background-color: #172033;
+}
+
+:root[data-theme="dark"] .bg-gray-100 {
+  background-color: #22304a;
+}
+
+:root[data-theme="dark"] .border-gray-200 {
+  border-color: #334155;
+}
+
+:root[data-theme="dark"] .border-gray-300 {
+  border-color: #475569;
+}
+
+:root[data-theme="dark"] .text-gray-900 {
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .text-gray-700 {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .text-gray-600 {
+  color: #b3c2d4;
+}
+
+:root[data-theme="dark"] .text-gray-500 {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] input:not([type="checkbox"]):not([type="range"]),
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea {
+  background-color: #172033;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder {
+  color: #64748b;
+}
+
+/* 牌面永远是清晰的白色实体牌，任何主题下都不被反色。 */
+[data-card-face="true"] {
+  background-color: #ffffff !important;
+  color: #111827 !important;
+  border-color: #e5e7eb !important;
+}
+
+/* 炸弹：短促有力的震屏。 */
+@keyframes bomb-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  15% {
+    transform: translate3d(-6px, 2px, 0) rotate(-1.2deg);
+  }
+  30% {
+    transform: translate3d(5px, -3px, 0) rotate(1deg);
+  }
+  45% {
+    transform: translate3d(-4px, 3px, 0) rotate(-0.8deg);
+  }
+  60% {
+    transform: translate3d(3px, -2px, 0) rotate(0.6deg);
+  }
+  75% {
+    transform: translate3d(-2px, 1px, 0) rotate(-0.3deg);
+  }
+}
+
+.animate-bomb-shake {
+  animation: bomb-shake 480ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  will-change: transform;
+}
+
+/* 出牌/落子：轻盈的弹入放大。 */
+@keyframes card-pop {
+  0% {
+    transform: scale(0.6) translateY(8px);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.08) translateY(-2px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-card-pop {
+  animation: card-pop 240ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+/* ===== 棋盘 / 牌桌动效 ===== */
+
+/* 落子滑行：
+ * 在 SVG <g> 里 CSS 的 1px 正好等于 viewBox 的 1 个用户单位（Chromium 与 Safari 一致），
+ * 所以对 viewBox="0 0 100 100" 的棋盘直接传 --glide-x: -25px 即可平滑滑入。
+ * 纯平移，交给合成层，不触发重排。 */
+@keyframes piece-glide {
+  from {
+    transform: translate(var(--glide-x, 0px), var(--glide-y, 0px)) scale(1.06);
+  }
+  to {
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+.animate-piece-glide {
+  animation: piece-glide 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+/* 落点涟漪：金色细环自棋位向外扩散，随即淡去。 */
+@keyframes land-ripple {
+  from {
+    opacity: 0.85;
+    transform: scale(0.45);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+.animate-land-ripple {
+  animation: land-ripple 420ms ease-out forwards;
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+/* 吃子：暖红金光一瞬炸开。 */
+@keyframes capture-burst {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.35);
+  }
+  55% {
+    opacity: 0.6;
+    transform: scale(1.2);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.animate-capture-burst {
+  animation: capture-burst 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+/* 将军：印章式弹入、短暂停留、再向上飘散。 */
+@keyframes check-stamp {
+  0% {
+    opacity: 0;
+    transform: scale(1.25) translateY(0);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1) translateY(-8px);
+  }
+}
+
+.animate-check-stamp {
+  animation: check-stamp 1250ms ease-out forwards;
+  will-change: transform, opacity;
+}
+
+/* 可落子点：极轻的呼吸，不抢棋子的视觉重心。 */
+@keyframes legal-pulse {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+.animate-legal-pulse {
+  animation: legal-pulse 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+/* 发牌：逐张错峰落下，配合 --deal-delay 控制节奏。 */
+@keyframes card-deal {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-card-deal {
+  animation: card-deal 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--deal-delay, 0ms);
+  will-change: transform, opacity;
+}
+
+/* 出牌飞入：方向由 --fly-x / --fly-y 决定，默认自下方轻飘而上。 */
+@keyframes trick-fly {
+  from {
+    opacity: 0;
+    transform: translate(var(--fly-x, 0px), var(--fly-y, 28px)) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+
+.animate-trick-fly {
+  animation: trick-fly 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* 手牌抬起：带一点回弹，模拟纸牌被指尖挑起的手感。 */
+.card-spring {
+  transition:
+    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 180ms ease,
+    border-color 180ms ease;
+}
+
+/* 战术提示：更慢更弱的呼吸，只做背景般的存在感。 */
+@keyframes assist-glow {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.animate-assist-glow {
+  animation: assist-glow 1.8s ease-in-out infinite;
+  will-change: opacity;
+}
+
+/* 弹层 / 横幅：短促上浮，不做夸张位移。 */
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-modal-in {
+  animation: modal-in 200ms ease-out both;
+  will-change: transform, opacity;
+}
+
+/* 减动效偏好：停掉循环呼吸与位移动画，只保留最终的可见状态。 */
+@media (prefers-reduced-motion: reduce) {
+  .animate-bomb-shake,
+  .animate-card-pop,
+  .animate-piece-glide,
+  .animate-land-ripple,
+  .animate-capture-burst,
+  .animate-check-stamp,
+  .animate-card-deal,
+  .animate-trick-fly,
+  .animate-modal-in,
+  .animate-legal-pulse,
+  .animate-assist-glow {
+    animation: none;
+    will-change: auto;
+  }
+
+  /* 涟漪与迸发本是纯装饰的一次性特效，去掉动画后直接隐藏。 */
+  .animate-land-ripple,
+  .animate-capture-burst {
+    opacity: 0;
+  }
+
+  /* 呼吸类提示改成稳定的静态高亮，仍能被看见。 */
+  .animate-legal-pulse,
+  .animate-assist-glow {
+    opacity: 0.85;
+    transform: none;
+  }
+
+  .card-spring {
+    transition: box-shadow 180ms ease, border-color 180ms ease;
+  }
+}

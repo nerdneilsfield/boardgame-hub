@@ -4,9 +4,16 @@ import { GameStage } from "../components/GameStage"
 import { patternLabel, type GuandanView } from "../games/guandan/model"
 import { ApiError, getReplay } from "../net/api"
 import type { GameResult, ReplayFrame, ReplayResponse } from "../net/types"
+import { poeticRoomName, poeticRoomSubtitle } from "../utils/poeticNames"
 import { GAME_LABELS, gameOverReason, navigate } from "./Lobby"
 
 const STEP_MS = 800
+
+/** 对局 ID → 亭名所用的基础房间号：`R-xxxx-M1` 与 `R-xxxx-M2` 归入同一座亭。 */
+function pavilionKey(matchId: string): string {
+  const parts = matchId.split("-")
+  return parts.length > 2 ? parts.slice(0, 2).join("-") : matchId
+}
 
 interface ReplayProps {
   matchId: string
@@ -159,8 +166,11 @@ export function Replay({ matchId }: ReplayProps) {
         <Button size="sm" variant="ghost" onClick={() => navigate("/")}>
           ← 返回大厅
         </Button>
-        <h1 className="text-lg font-semibold text-gray-900">
-          对局回放 <span className="font-mono">{match.id}</span>
+        <h1 className="flex flex-wrap items-baseline gap-2 text-lg font-semibold text-gray-900">
+          <span>{poeticRoomName(pavilionKey(match.id))}</span>
+          <span className="text-xs font-normal text-gray-500">{poeticRoomSubtitle(pavilionKey(match.id))}</span>
+          <span className="text-xs font-normal text-gray-500">对局回放</span>
+          <span className="text-[11px] font-mono font-normal text-gray-600 opacity-60">{match.id}</span>
         </h1>
         <span className="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-700">{GAME_LABELS[match.gameId] ?? match.gameId}</span>
         <span className="text-sm text-gray-500">
