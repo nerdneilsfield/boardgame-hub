@@ -1,15 +1,22 @@
 package doudizhu_ai
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
+	esrrhs "github.com/nerdneilsfield/boardgame-hub/third_party/esrrhs-doudizhu_ai-f21caa0"
 )
 
 var testSeats = []engine.SeatID{"s0", "s1", "s2"}
@@ -30,6 +37,411 @@ func handOf(ranks ...int) []doudizhu.Card {
 		used[rank]++
 	}
 	return out
+}
+
+func TestEmbeddedWeights(t *testing.T) {
+	for role, want := range []string{
+		"26119fd78e176d28523e68d9b70320d9883da53eb7a2798697332a4ca02df782",
+		"3284f4c76f11b0827132b656ee226ba59d486a5af2568f58ef1440d65f6655dc",
+		"89b827e288c50bfa2eb98b42e10677b71ecd1064c396df78622a7f136f15e9f5",
+	} {
+		name := filepath.Join("../../../third_party/esrrhs-doudizhu_ai-f21caa0", esrrhs.DefaultModelRel, fmt.Sprintf("actor%d_ts.pt", role))
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != want {
+			t.Fatalf("role %d model SHA-256 = %s, want %s", role, got, want)
+		}
+	}
+	t.Chdir(t.TempDir())
+	policy, err := esrrhs.LoadEmbedded()
+	if err != nil || policy == nil {
+		t.Fatalf("load embedded model with empty working directory: %v", err)
+	}
+	again, err := esrrhs.LoadEmbedded()
+	if err != nil || again != policy {
+		t.Fatalf("embedded policy was not shared: %v", err)
+	}
+}
+
+// This fixture holds complete deals only inside the rules engine. The bot
+// receives the real engine projection on each turn.
+func playingFixture(t *testing.T, ranks [3][]int, bottomRanks []int) (engine.GameEngine, engine.GameState) {
+	t.Helper()
+	const landlord = 1
+	var hands [3][]int
+	var taken [54]bool
+	var copies [17]int
+	for i, hand := range ranks {
+		for _, rank := range hand {
+			id := cardFor(rank, copies[rank]).ID
+			if id < 0 || id >= len(taken) || taken[id] {
+				t.Fatalf("invalid fixture card rank %d for seat %d", rank, i)
+			}
+			hands[i] = append(hands[i], id)
+			taken[id] = true
+			copies[rank]++
+		}
+	}
+	for i, size := range [3]int{17, 20, 17} {
+		for id, used := range taken {
+			if len(hands[i]) == size {
+				break
+			}
+			if !used {
+				hands[i] = append(hands[i], id)
+				taken[id] = true
+			}
+		}
+	}
+	kitty := fixtureCards(t, hands[landlord], bottomRanks)
+	snapshot, err := json.Marshal(map[string]any{
+		"seats": testSeats, "hands": hands, "kitty": kitty,
+		"phase": "playing", "turn": landlord, "landlord": landlord, "winner": -1,
+		"baseScore": 3, "multiplier": 3, "shuffleMode": "standard", "firstBidMode": "seat0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	game := doudizhu.New()
+	state, err := game.UnmarshalState(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return game, state
+}
+
+func fixtureCards(t *testing.T, hand []int, ranks []int) []int {
+	t.Helper()
+	ids := make([]int, 0, len(ranks))
+	for _, rank := range ranks {
+		index := slices.IndexFunc(hand, func(id int) bool {
+			return !slices.Contains(ids, id) && doudizhu.ParseCard(id).Rank == rank
+		})
+		if index < 0 {
+			t.Fatalf("missing rank %d in fixture hand %v", rank, hand)
+		}
+		ids = append(ids, hand[index])
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func projectedRequest(t *testing.T, game engine.GameEngine, state engine.GameState, level int) bot.DecideRequest {
+	t.Helper()
+	seat := state.ActivePlayers()[0]
+	view, err := game.Project(state, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legal, err := game.LegalActions(state, seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bot.DecideRequest{GameID: game.ID(), SeatID: seat, View: view, LegalActions: legal, Level: level}
+}
+
+func fixturePlay(t *testing.T, game engine.GameEngine, state engine.GameState, ranks ...int) engine.GameState {
+	t.Helper()
+	req := projectedRequest(t, game, state, 5)
+	_, view, err := parseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hand := make([]int, len(view.Hand))
+	for i, card := range view.Hand {
+		hand[i] = card.ID
+	}
+	action := playAction{Type: "pass"}
+	if len(ranks) > 0 {
+		action = playAction{Type: "play", Cards: fixtureCards(t, hand, ranks)}
+	}
+	raw, err := json.Marshal(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := game.Apply(state, req.SeatID, raw)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.SeatID, raw, err)
+	}
+	return next
+}
+
+func TestNeuralGoldenParity(t *testing.T) {
+	// First four decisions in upstream data/golden/golden24.txt.gz, game 0.
+	game, state := playingFixture(t, [3][]int{
+		{3, 3, 5, 6, 7, 7, 8, 8, 9, 10, 11, 11, 12, 12, 13, 2, 15},
+		{3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 8, 9, 10, 10, 10, 11, 13, 14, 14, 16},
+		{4, 5, 7, 7, 8, 9, 9, 11, 12, 12, 13, 13, 14, 14, 2, 2, 2},
+	}, []int{4, 10, 13})
+	for step, tc := range []struct {
+		ranks []int
+		logit float64
+	}{
+		{[]int{3, 3, 4, 4, 5, 5}, -214.107498},
+		{[]int{12, 12, 13, 13, 14, 14}, -142.271713},
+		{nil, -193.376572},
+		{nil, -196.821167},
+	} {
+		req := projectedRequest(t, game, state, 5)
+		hints, view, err := parseRequest(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plays, err := scoreNeural(req.SeatID, view, hints)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hand []int
+		for _, card := range view.Hand {
+			hand = append(hand, card.ID)
+		}
+		want := fixtureCards(t, hand, tc.ranks)
+		if !slices.Equal(plays[0].Cards, want) || math.Abs(plays[0].score-tc.logit) >= 1e-3 {
+			t.Fatalf("step %d: got %v at %.6f, want %v at %.6f", step, plays[0].Cards, plays[0].score, want, tc.logit)
+		}
+		state = fixturePlay(t, game, state, tc.ranks...)
+	}
+}
+
+func TestNeuralPublicHistory(t *testing.T) {
+	game, state := playingFixture(t, [3][]int{
+		{9, 9, 9, 9},
+		{3, 3, 3, 4, 4, 4, 5, 6, 13, 14, 2},
+		{15, 16, 7, 7, 7, 7, 8, 10},
+	}, []int{13, 14, 2})
+	for _, ranks := range [][]int{{3, 3, 3, 4, 4, 4, 5, 6}, nil, {9, 9, 9, 9}, nil, {15, 16}, nil, nil} {
+		state = fixturePlay(t, game, state, ranks...)
+	}
+	req := projectedRequest(t, game, state, 5)
+	_, view, err := parseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := neuralView(req.SeatID, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.SeatID != "s2" || public.LastMove() != nil || public.PassCount() != 0 {
+		t.Fatalf("two passes should return the lead to s2, got %s, %v", req.SeatID, public.LastMove())
+	}
+	if got := public.MoveHistory(); len(got) != 7 {
+		t.Fatalf("history length %d, want 7", len(got))
+	} else {
+		for i, want := range []esrrhs.CardType{
+			esrrhs.CardAirplanePlusSingles, esrrhs.CardPass, esrrhs.CardBomb,
+			esrrhs.CardPass, esrrhs.CardRocket, esrrhs.CardPass, esrrhs.CardPass,
+		} {
+			if got[i].Type() != want || got[i].PlayerID() != (i+1)%3 {
+				t.Fatalf("history move %d: %v", i, got[i])
+			}
+		}
+		if got[4].Counts() != (rankCounts{13: 1, 14: 1}) {
+			t.Fatalf("rocket rank mapping: %v", got[4].Counts())
+		}
+	}
+	if public.BottomCounts() != (rankCounts{10: 1, 11: 1, 12: 1}) {
+		t.Fatalf("kitty rank mapping: %v", public.BottomCounts())
+	}
+	state = fixturePlay(t, game, state, 7, 7, 7, 7, 8, 10)
+	req = projectedRequest(t, game, state, 5)
+	_, view, err = parseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err = neuralView(req.SeatID, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if public.LastMove().Type() != esrrhs.CardFourPlusTwo || len(public.MoveHistory()) != 8 {
+		t.Fatalf("four-with-two was not reconstructed: %v", public.LastMove())
+	}
+}
+
+func TestNeuralScoresLocalAirplaneWithCoreWing(t *testing.T) {
+	ranks := []int{3, 3, 3, 3, 4, 4, 4, 5}
+	game, state := playingFixture(t, [3][]int{nil, append(slices.Clone(ranks), 13, 14, 2), nil}, []int{13, 14, 2})
+	req := projectedRequest(t, game, state, 5)
+	hints, view, err := parseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := countRanks(handOf(ranks...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plays, err := scoreNeural(req.SeatID, view, hints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, play := range plays {
+		var cards rankCounts
+		for _, id := range play.Cards {
+			cards[rankIndex(doudizhu.ParseCard(id).Rank)]++
+		}
+		if cards == want {
+			found++
+			action, err := json.Marshal(actionFor(play.Candidate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := game.Validate(state, req.SeatID, action); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("core-wing airplane scored %d times, want once", found)
+	}
+}
+
+func TestNeuralHintsUseOnlyOwnProjection(t *testing.T) {
+	game, state := playingFixture(t, [3][]int{{}, {13, 14, 2}, {}}, []int{13, 14, 2})
+	req := projectedRequest(t, game, state, 5)
+	hints, view, err := parseRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranked, err := scoreNeural(req.SeatID, view, hints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer := New().(bot.HintAnalyzer)
+	top, err := analyzer.Analyze(t.Context(), req, 3)
+	if err != nil || len(top.Lines) != 3 {
+		t.Fatalf("neural top 3: %+v, %v", top, err)
+	}
+	for i, line := range top.Lines {
+		want, marshalErr := json.Marshal(actionFor(ranked[i].Candidate))
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if !bytes.Equal(line.Action, want) || line.ScoreCP == nil || line.Label == "" || line.Reason == "" {
+			t.Fatalf("line %d does not match neural ranking: %+v", i, line)
+		}
+		if validateErr := game.Validate(state, req.SeatID, line.Action); validateErr != nil {
+			t.Fatalf("line %d is illegal: %v", i, validateErr)
+		}
+	}
+	req.View = append(bytes.Clone(req.View[:len(req.View)-1]), `,"hands":{"s0":[{"id":18,"rank":7}]},"dealKey":[9]}`...)
+	extra, err := analyzer.Analyze(t.Context(), req, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range extra.Lines {
+		if !bytes.Equal(line.Action, top.Lines[i].Action) || *line.ScoreCP != *top.Lines[i].ScoreCP {
+			t.Fatalf("non-public JSON changed the analysis: %+v", extra)
+		}
+	}
+}
+
+func TestDifficultyCalibration(t *testing.T) {
+	const deals = 10
+	game := doudizhu.New()
+	p := New()
+	if _, err := esrrhs.LoadEmbedded(); err != nil {
+		t.Fatal(err)
+	}
+	type results struct {
+		wins, points int
+		latency      []time.Duration
+	}
+	var stats [6]results
+	record := func(level int, seat engine.SeatID, result *engine.GameResult) {
+		stake := 1
+		if seat == testSeats[0] {
+			stake = 2
+		}
+		if slices.Contains(result.Winners, seat) {
+			stats[level].wins++
+			stats[level].points += stake
+		} else {
+			stats[level].points -= stake
+		}
+	}
+	started := time.Now()
+	for deal := range deals {
+		initial, err := game.Init(json.RawMessage(`{"firstBidMode":"seat0"}`), testSeats, fmt.Appendf(nil, "difficulty-%d", deal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compare play after the same bid. Each challenger takes all three
+		// roles on each deal against the otherwise unchanged legacy lineup.
+		opening, _, err := game.Apply(initial, testSeats[0], json.RawMessage(`{"type":"bid","score":3}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The all-legacy control is identical for every challenger seat.
+		control := calibrationGame(t, game, opening, p, "", 0, &stats[0].latency)
+		for _, challenger := range testSeats {
+			record(0, challenger, control)
+			for level := 1; level < len(stats); level++ {
+				result := calibrationGame(t, game, opening, p, challenger, level, &stats[level].latency)
+				record(level, challenger, result)
+			}
+		}
+	}
+	const gamesPerLevel = deals * 3
+	t.Logf("%d fixed deals, %d matches per level, %s total", deals, gamesPerLevel, time.Since(started).Round(time.Millisecond))
+	for level, stats := range stats {
+		slices.Sort(stats.latency)
+		p50 := stats.latency[(len(stats.latency)-1)*50/100]
+		p95 := stats.latency[(len(stats.latency)-1)*95/100]
+		t.Logf("level %d: %d/%d wins (%.1f%%), normalized points %+d, decision p50 %s, p95 %s", level, stats.wins, gamesPerLevel,
+			100*float64(stats.wins)/gamesPerLevel, stats.points, p50.Round(time.Microsecond), p95.Round(time.Microsecond))
+		if p95 > 50*time.Millisecond {
+			t.Errorf("level %d p95 %s exceeds 50ms", level, p95)
+		}
+	}
+	if stats[5].wins <= stats[3].wins || stats[3].wins <= stats[1].wins || stats[5].wins <= stats[2].wins {
+		t.Error("expected master > normal > beginner and master > easy")
+	}
+	if stats[5].wins-stats[0].wins < gamesPerLevel/10 {
+		t.Error("expected master to win at least 10 percentage points more than legacy")
+	}
+}
+
+func calibrationGame(t *testing.T, game engine.GameEngine, state engine.GameState, p bot.Bot,
+	challenger engine.SeatID, level int, latency *[]time.Duration,
+) *engine.GameResult {
+	t.Helper()
+	for steps := 0; steps < 200; steps++ {
+		if result := game.CheckResult(state); result.Finished {
+			return result
+		}
+		req := projectedRequest(t, game, state, level)
+		started := time.Now()
+		var action json.RawMessage
+		var err error
+		if req.SeatID == challenger {
+			action, err = p.Decide(t.Context(), req)
+		} else {
+			var hints legalHints
+			var view seatView
+			hints, view, err = parseRequest(req)
+			if err == nil {
+				var pick doudizhu.Candidate
+				pick, err = choosePlay(req.SeatID, view, hints)
+				if err == nil {
+					action, err = json.Marshal(actionFor(pick))
+				}
+			}
+		}
+		if req.SeatID == challenger || level == 0 {
+			*latency = append(*latency, time.Since(started))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _, err = game.Apply(state, req.SeatID, action)
+		if err != nil {
+			t.Fatalf("level %d step %d by %s: %s: %v", level, steps, req.SeatID, action, err)
+		}
+	}
+	t.Fatalf("level %d did not finish within 200 moves", level)
+	return nil
 }
 
 func TestSelfPlayFinishesCleanly(t *testing.T) {

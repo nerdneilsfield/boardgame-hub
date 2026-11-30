@@ -18,6 +18,7 @@ RUN go mod download
 COPY main.go ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
+COPY third_party/ ./third_party/
 RUN rm -rf internal/web/dist
 COPY --from=web /web/dist/ ./internal/web/dist/
 RUN CGO_ENABLED=0 go build -trimpath \

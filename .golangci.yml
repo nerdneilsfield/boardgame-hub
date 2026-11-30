@@ -12,6 +12,9 @@ formatters:
     goimports:
       local-prefixes:
         - github.com/nerdneilsfield/boardgame-hub
+  exclusions:
+    paths:
+      - ^third_party/
 
 linters:
   default: standard
@@ -22,6 +25,8 @@ linters:
       enable:
         - shadow
   exclusions:
+    paths:
+      - ^third_party/
     rules:
       - path: _test\.go
         linters:

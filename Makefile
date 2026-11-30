@@ -4,6 +4,7 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -X $(PKG)/internal/buildinfo.Version=$(VERSION) -X $(PKG)/internal/buildinfo.Commit=$(COMMIT) -X $(PKG)/internal/buildinfo.Date=$(DATE)
+GO_FORMAT_PATHS := ./cmd ./internal ./main.go
 
 .DEFAULT_GOAL := help
 .PHONY: help build build-web build-all install run test clean cover fmt fmt-check vet lint check release-check release-test hooks
@@ -39,14 +40,14 @@ cover: ## display test coverage
 	go tool cover -func=coverage.out
 
 fmt: ## format go files
-	go tool gofumpt -l -w .
-	go tool goimports -w -local $(PKG) .
-	gofmt -w .
+	go tool gofumpt -l -w $(GO_FORMAT_PATHS)
+	go tool goimports -w -local $(PKG) $(GO_FORMAT_PATHS)
+	gofmt -w $(GO_FORMAT_PATHS)
 
 fmt-check: ## check go formatting
-	@test -z "$$(go tool gofumpt -l .)" || { echo "gofumpt: files need formatting"; exit 1; }
-	@test -z "$$(go tool goimports -l -local $(PKG) .)" || { echo "goimports: files need formatting"; exit 1; }
-	@test -z "$$(gofmt -l .)" || { echo "gofmt: files need formatting"; exit 1; }
+	@test -z "$$(go tool gofumpt -l $(GO_FORMAT_PATHS))" || { echo "gofumpt: files need formatting"; exit 1; }
+	@test -z "$$(go tool goimports -l -local $(PKG) $(GO_FORMAT_PATHS))" || { echo "goimports: files need formatting"; exit 1; }
+	@test -z "$$(gofmt -l $(GO_FORMAT_PATHS))" || { echo "gofmt: files need formatting"; exit 1; }
 
 hooks: ## install git hooks
 	go tool lefthook install
