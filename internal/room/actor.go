@@ -75,31 +75,58 @@ type roomCommand struct {
 	botErr       error
 	hint         bot.HintResult
 	hintCtx      context.Context
+	userID       string
+	errCh        chan error
+	joined       chan struct{}
 }
 
 func (r *room) submit(ctx context.Context, cmd roomCommand) bool {
 	select {
 	case <-r.done:
-		return false
+		// A closing room's writer still needs its reader to complete the
+		// WebSocket close handshake, even if the client sends a late frame.
+		return cmd.kind == "frame"
 	default:
+	}
+	if cmd.kind == "join" {
+		cmd.joined = make(chan struct{})
 	}
 	select {
 	case <-ctx.Done():
 		return false
 	case <-r.done:
-		return false
+		return cmd.kind == "frame"
 	case r.commands <- cmd:
+	}
+	if cmd.joined == nil {
 		return true
+	}
+	// A queued join may never run if a close is ahead of it. Start the
+	// reader and writer only after the actor has handled the connection.
+	select {
+	case <-cmd.joined:
+		return true
+	case <-r.done:
+		select {
+		case <-cmd.joined:
+			return true
+		default:
+			return false
+		}
 	}
 }
 
 func (r *room) run(ctx context.Context) {
-	defer close(r.done)
 	defer r.cancelBots()
 	defer r.cancelHints()
-	defer r.eachClient(func(c *ClientConn) {
-		c.close(websocket.StatusGoingAway, "room stopped")
-	})
+	closedByHost := false
+	defer func() {
+		code, reason := websocket.StatusGoingAway, "room stopped"
+		if closedByHost {
+			code, reason = websocket.StatusCode(4002), "room closed"
+		}
+		r.eachClient(func(c *ClientConn) { c.close(code, reason) })
+	}()
 	ticker := time.NewTicker(clockTick)
 	defer ticker.Stop()
 	r.maybeTriggerBots(ctx)
@@ -119,6 +146,14 @@ func (r *room) run(ctx context.Context) {
 				}
 			case "join":
 				r.join(cmd.conn)
+				close(cmd.joined)
+			case "close":
+				err := r.closeRoom(ctx, cmd.userID)
+				cmd.errCh <- err
+				if err == nil {
+					closedByHost = true
+					return
+				}
 			case "leave":
 				r.detach(cmd.conn, websocket.StatusNormalClosure, "")
 			case "bot_action":
@@ -126,8 +161,9 @@ func (r *room) run(ctx context.Context) {
 			case "hint_result":
 				r.handleHintResult(cmd)
 			case "frame":
-				if r.current(cmd.conn) {
-					r.handle(ctx, cmd.conn, cmd.frame)
+				if r.current(cmd.conn) && r.handle(ctx, cmd.conn, cmd.frame) {
+					closedByHost = true
+					return
 				}
 			}
 			for r.presenceDirty {
@@ -406,18 +442,19 @@ func (r *room) fail(c *ClientConn, id string, err error) {
 	r.internalError(c, id, err)
 }
 
-func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvelope) {
+// handle reports whether the command closed the room.
+func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvelope) bool {
 	if frame.RoomID != "" && frame.RoomID != r.id {
 		r.reject(c, frame.ActionID, "invalid_room", "connection is bound to another room")
-		return
+		return false
 	}
 	if c.role != player {
 		switch frame.Type {
-		case "room.seat_config", "room.start", "room.rematch", "room.pause", "room.resume", "seat.claim", "seat.takeover", "spectator.view":
+		case "room.seat_config", "room.start", "room.rematch", "room.pause", "room.resume", "room.close", "seat.claim", "seat.takeover", "spectator.view":
 			// These commands check their own permissions.
 		default:
 			r.reject(c, frame.ActionID, "forbidden", "only players can send this room command")
-			return
+			return false
 		}
 	}
 	switch frame.Type {
@@ -427,7 +464,7 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 		}
 		if r.status != waiting || json.Unmarshal(frame.Payload, &req) != nil || req.Ready == nil {
 			r.reject(c, "", "invalid_ready", "ready requires a boolean in a waiting room")
-			return
+			return false
 		}
 		r.seat(c.seatID).Ready = *req.Ready
 		r.broadcastRoom()
@@ -437,6 +474,16 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 		r.start(ctx, c)
 	case "room.rematch":
 		r.rematch(ctx, c, frame.Payload)
+	case "room.close":
+		err := r.closeRoom(ctx, c.user.ID)
+		switch {
+		case errors.Is(err, ErrForbidden):
+			r.reject(c, "", "forbidden", ErrForbidden.Error())
+		case err != nil:
+			r.internalError(c, "", err)
+		default:
+			return true
+		}
 	case "room.pause":
 		r.setPaused(ctx, c, true)
 	case "room.resume":
@@ -456,6 +503,7 @@ func (r *room) handle(ctx context.Context, c *ClientConn, frame protocol.WSEnvel
 	default:
 		r.reject(c, frame.ActionID, "unknown_message", "unsupported message type")
 	}
+	return false
 }
 
 func (r *room) seatClaim(c *ClientConn, payload json.RawMessage) {
@@ -657,8 +705,8 @@ func (r *room) occupiedSeats() []engine.SeatID {
 }
 
 func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessage) {
-	if c.user.ID != r.control.HostID || (r.status != finished && r.status != "aborted") {
-		r.reject(c, "", "forbidden", "only the host can rematch after the game ends")
+	if c.user.ID != r.control.HostID || (r.status != playing && r.status != finished && r.status != aborted) {
+		r.reject(c, "", "forbidden", "only the host can rematch after the game starts")
 		return
 	}
 	var req struct {
@@ -672,8 +720,10 @@ func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessa
 		r.reject(c, "", "not_enough_players", "not enough occupied seats")
 		return
 	}
-	r.cancelBots()
-	r.cancelHints()
+	if err := r.abortMatch(ctx); err != nil {
+		r.internalError(c, "", err)
+		return
+	}
 	r.status, r.control.Paused = waiting, false
 	r.state, r.version, r.result, r.clock = nil, 0, nil, nil
 	r.event, r.lastActionID, r.idleSince = nil, "", time.Time{}
@@ -686,6 +736,34 @@ func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessa
 	} else {
 		r.broadcastRoom()
 	}
+}
+
+func (r *room) closeRoom(ctx context.Context, userID string) error {
+	if userID != r.control.HostID {
+		return ErrForbidden
+	}
+	return r.abortMatch(ctx)
+}
+
+func (r *room) abortMatch(ctx context.Context) error {
+	r.cancelBots()
+	r.cancelHints()
+	if r.status != playing || r.matchID == "" {
+		return nil
+	}
+	if r.clock != nil {
+		r.clock.Tick(time.Now())
+	}
+	event := store.EventRecord{
+		Version: r.version + 1, ActionID: "server:aborted",
+		ActionJSON: json.RawMessage(`{"type":"aborted"}`), EventJSON: json.RawMessage(`{"type":"aborted"}`),
+	}
+	result := &engine.GameResult{Finished: true, Reason: aborted, Winners: []engine.SeatID{}}
+	err := r.persistTransition(ctx, aborted, r.state, result, event, r.clock)
+	if err != nil {
+		r.maybeTriggerBots(ctx)
+	}
+	return err
 }
 
 // parseTimeControl converts the room's timeControl JSON into a clock.Config.
@@ -817,54 +895,57 @@ func (r *room) persistence(control roomControl) (players, controlJSON json.RawMe
 	return players, controlJSON, err
 }
 
-func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState, result *engine.GameResult, event store.EventRecord, nextClock *clock.MatchClock) {
+func (r *room) persistTransition(ctx context.Context, status string, next engine.GameState, result *engine.GameResult, event store.EventRecord, nextClock *clock.MatchClock) error {
 	players, control, err := r.persistence(r.control)
 	if err != nil {
-		r.fail(c, event.ActionID, err)
-		return
+		return err
 	}
 	var clockJSON json.RawMessage
 	if nextClock != nil {
 		if clockJSON, err = nextClock.MarshalJSON(); err != nil {
-			r.fail(c, event.ActionID, err)
-			return
+			return err
 		}
 	}
-	event.Version = r.version + 1
 	tr := store.TransitionRecord{
-		MatchID: r.matchID, Version: event.Version, Status: playing, PlayersJSON: players,
+		MatchID: r.matchID, Version: event.Version, Status: status, PlayersJSON: players,
 		ControlJSON: control, ClockJSON: clockJSON, Event: &event,
 	}
-	if result != nil && result.Finished {
-		tr.Status = finished
+	if status != playing {
 		now := time.Now().UnixMilli()
 		tr.FinishedAt = &now
 		tr.ResultJSON, err = json.Marshal(result)
 		if err != nil {
-			r.fail(c, event.ActionID, err)
-			return
+			return err
 		}
 	}
-	if (event.Version-1)%10 == 0 || tr.Status == finished {
+	if (event.Version-1)%10 == 0 || status != playing {
 		tr.SnapshotJSON, err = r.rules.MarshalState(next)
 		if err != nil {
-			r.fail(c, event.ActionID, err)
-			return
+			return err
 		}
 	}
 	txCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err = r.db.CommitTransition(txCtx, tr); err != nil {
+	return r.db.CommitTransition(txCtx, tr)
+}
+
+func (r *room) commit(ctx context.Context, c *ClientConn, next engine.GameState, result *engine.GameResult, event store.EventRecord, nextClock *clock.MatchClock) {
+	status := playing
+	if result != nil && result.Finished {
+		status = finished
+	}
+	event.Version = r.version + 1
+	if err := r.persistTransition(ctx, status, next, result, event, nextClock); err != nil {
 		r.fail(c, event.ActionID, err)
 		return
 	}
 	r.cancelBots()
 	r.cancelHints()
-	if tr.Status == playing && nextClock != nil {
+	if status == playing && nextClock != nil {
 		// The next seat starts losing time when the move is committed.
 		nextClock.Resume(time.Now())
 	}
-	r.state, r.version, r.status, r.result, r.clock = next, event.Version, tr.Status, result, nextClock
+	r.state, r.version, r.status, r.result, r.clock = next, event.Version, status, result, nextClock
 	r.lastActionID, r.event = event.ActionID, event.EventJSON
 	// Server events (timeout, resign) record under the acting seat so a client
 	// cannot re-submit the same action id. Human actions record under the
@@ -1104,7 +1185,7 @@ func (r *room) requestHint(ctx context.Context, c *ClientConn, frame protocol.WS
 		return
 	}
 	req := bot.DecideRequest{
-		GameID: r.rules.ID(), SeatID: c.seatID, View: view, LegalActions: legal, Level: 3,
+		GameID: r.rules.ID(), SeatID: c.seatID, View: view, LegalActions: legal, Level: 5,
 	}
 	if r.clock != nil {
 		req.TimeLeftMs = r.clock.Snapshot(now).RemainingMs[c.seatID]

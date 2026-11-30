@@ -280,6 +280,25 @@ func newHTTPMux(st *store.Store, rooms *room.Manager, registry *engine.Registry,
 		}
 		writeJSON(w, http.StatusOK, summary)
 	})
+	mux.HandleFunc("DELETE /api/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		user, err := authenticateRequest(r, st)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Code: "unauthorized", Message: "invalid or missing bearer token"})
+			return
+		}
+		err = rooms.CloseRoom(r.Context(), r.PathValue("id"), user.ID)
+		switch {
+		case errors.Is(err, room.ErrRoomNotFound):
+			writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Code: "room_not_found", Message: "room not found"})
+		case errors.Is(err, room.ErrForbidden):
+			writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{Code: "forbidden", Message: "only the host can close the room"})
+		case err != nil:
+			logger.Error("close room failed", zap.Error(err))
+			writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Code: "internal_error", Message: "failed to close room"})
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"status": "closed"})
+		}
+	})
 	mux.HandleFunc("POST /api/rooms", func(w http.ResponseWriter, r *http.Request) {
 		host, err := authenticateRequest(r, st)
 		if err != nil {
@@ -416,8 +435,7 @@ func replayFrames(rules engine.GameEngine, replay store.ReplayData) ([]ReplayFra
 	persisted = publicResult(&persisted)
 	frames := []ReplayFrame{{Version: 1, View: view, Result: engine.GameResult{Winners: []engine.SeatID{}}}}
 	for _, ev := range replay.Events {
-		// Server events (resign, timeout) are not engine actions; they end the
-		// match on the current position without changing it.
+		// Server events end the match on the current position.
 		if !strings.HasPrefix(ev.ActionID, "server:") {
 			state, _, err = rules.Apply(state, engine.SeatID(ev.SeatID), ev.ActionJSON)
 			if err != nil {

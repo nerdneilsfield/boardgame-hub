@@ -25,6 +25,7 @@ const (
 	waiting  = "waiting"
 	playing  = "playing"
 	finished = "finished"
+	aborted  = "aborted"
 
 	human     = "human"
 	botSeat   = "bot"
@@ -37,6 +38,10 @@ var (
 	ErrUnknownGame = errors.New("unknown game")
 	// ErrInvalidConfig is returned when a room's configuration is invalid.
 	ErrInvalidConfig = errors.New("config and timeControl must be JSON objects or null")
+	// ErrRoomNotFound is returned when a room is no longer available.
+	ErrRoomNotFound = errors.New("room not found")
+	// ErrForbidden is returned when someone other than the host tries to close a room.
+	ErrForbidden = errors.New("only the host can close the room")
 )
 
 // Manager owns the room index and the lifetime of room actors.
@@ -120,9 +125,47 @@ func (m *Manager) add(r *room) error {
 		r.run(m.ctx)
 		m.mu.Lock()
 		delete(m.rooms, r.id)
+		close(r.done)
 		m.mu.Unlock()
 	})
 	return nil
+}
+
+// CloseRoom closes the host's room and waits for its removal from the index.
+func (m *Manager) CloseRoom(ctx context.Context, id, userID string) error {
+	r := m.lookup(id)
+	if r == nil {
+		return ErrRoomNotFound
+	}
+	reply := make(chan error, 1)
+	if !r.submit(ctx, roomCommand{kind: "close", userID: userID, errCh: reply}) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return ErrRoomNotFound
+	}
+	var err error
+	select {
+	case err = <-reply:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.done:
+		// A successful close sends its reply before the room leaves the index.
+		select {
+		case err = <-reply:
+		default:
+			return ErrRoomNotFound
+		}
+	}
+	if err != nil {
+		return err
+	}
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (m *Manager) lookup(id string) *room {

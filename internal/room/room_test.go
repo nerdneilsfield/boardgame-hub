@@ -3,6 +3,7 @@ package room
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -89,6 +91,172 @@ func (c testClient) join(server, roomID, token, role string) testClient {
 func action(id string, version int64, uci string) protocol.WSEnvelope {
 	data, _ := json.Marshal(map[string]string{"uci": uci})
 	return protocol.WSEnvelope{Type: "game.action", ActionID: id, ExpectedVersion: &version, Payload: data}
+}
+
+func (c testClient) expectRoomClosed() {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), 3*time.Second)
+	defer cancel()
+	for {
+		_, _, err := c.ws.Read(ctx)
+		if err == nil {
+			continue
+		}
+		var closed websocket.CloseError
+		if !errors.As(err, &closed) || closed.Code != 4002 || closed.Reason != "room closed" {
+			c.t.Fatalf("expected close 4002 room closed, got %v", err)
+		}
+		return
+	}
+}
+
+func TestHostClosesWaitingRoomOverWebSocket(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "matches.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var registry engine.Registry
+	registry.Register(chess.New())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
+	defer manager.Close()
+	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
+	defer server.Close()
+
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := db.CreateGuest(t.Context(), "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := manager.Create(host.User, protocol.CreateRoomRequest{GameID: "chess"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostConn := (testClient{t: t}).join(server.URL, created.ID, host.Token, spectator)
+	hostConn.roomState()
+	guestConn := (testClient{t: t}).join(server.URL, created.ID, guest.Token, player)
+	guestConn.roomState()
+
+	if err := manager.CloseRoom(t.Context(), created.ID, guest.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-host manager close: %v", err)
+	}
+	guestConn.command("room.close", "")
+	if frame := guestConn.read("error"); frame.Code != "forbidden" {
+		t.Fatalf("non-host websocket close: %+v", frame)
+	}
+	if rooms := manager.List(t.Context()); len(rooms) != 1 || rooms[0].Status != waiting {
+		t.Fatalf("denied close changed waiting room: %+v", rooms)
+	}
+
+	hostConn.command("room.close", "")
+	hostConn.expectRoomClosed()
+	guestConn.expectRoomClosed()
+	if rooms := manager.List(t.Context()); len(rooms) != 0 {
+		t.Fatalf("closed waiting room still listed: %+v", rooms)
+	}
+}
+
+func TestClosePlayingCardRoomAbortsMatch(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "matches.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var registry engine.Registry
+	registry.Register(doudizhu.New())
+	decisions := make(gatedBot)
+	var bots bot.Registry
+	bots.Register("doudizhu", decisions)
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), bot.NewScheduler(0, 5*time.Second), &bots)
+	defer manager.Close()
+	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
+	defer server.Close()
+
+	client, id, host := startAllBots(t, db, manager, server, protocol.CreateRoomRequest{
+		GameID: "doudizhu", Config: json.RawMessage(`{"firstBidMode":"seat0"}`),
+	}, "")
+	client.game(1)
+	pending := expectDecision(t, decisions, "s0")
+	if err := manager.CloseRoom(t.Context(), id, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	if manager.lookup(id) != nil || len(manager.List(t.Context())) != 0 {
+		t.Fatal("CloseRoom returned before removing the room")
+	}
+	expectCanceled(t, pending)
+	client.expectRoomClosed()
+	assertAbortedReplay(t, db, id, 2)
+
+	manager.Close()
+	restored := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
+	defer restored.Close()
+	if err := restored.RestoreActive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if rooms := restored.List(t.Context()); len(rooms) != 0 {
+		t.Fatalf("closed match restored a room: %+v", rooms)
+	}
+}
+
+func assertAbortedReplay(t *testing.T, db *store.Store, id string, version int64) {
+	t.Helper()
+	replay, err := db.LoadReplay(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := replay.Match
+	if match.Status != aborted || match.FinishedAt == nil || match.Version != version {
+		t.Fatalf("aborted match metadata: %+v", match)
+	}
+	var result engine.GameResult
+	if err := json.Unmarshal(match.ResultJSON, &result); err != nil || !result.Finished || result.Reason != aborted ||
+		result.Winners == nil || len(result.Winners) != 0 {
+		t.Fatalf("aborted game result: %s (%v)", match.ResultJSON, err)
+	}
+	if len(replay.Events) == 0 || replay.Events[len(replay.Events)-1].ActionID != "server:aborted" ||
+		replay.Events[len(replay.Events)-1].Version != version {
+		t.Fatalf("missing terminal replay event at version %d: %+v", version, replay.Events)
+	}
+}
+
+func TestHostRematchesWhilePlaying(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "matches.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var registry engine.Registry
+	registry.Register(doudizhu.New())
+	manager := NewManager(t.Context(), db, &registry, zap.NewNop(), nil, nil)
+	defer manager.Close()
+	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
+	defer server.Close()
+
+	client, first, _ := startAllBots(t, db, manager, server, protocol.CreateRoomRequest{GameID: "doudizhu"}, "")
+	client.game(1)
+	client.command("room.rematch", `{"autoStart":false}`)
+	if roster := client.roomState(); roster.Status != waiting || roster.ID != first {
+		t.Fatalf("expected the same room to return to waiting: %+v", roster)
+	}
+	assertAbortedReplay(t, db, first, 2)
+	client.command("room.start", "")
+	second := client.roomState().MatchID
+	client.game(1)
+
+	client.command("room.rematch", `{"autoStart":true}`)
+	roster := client.roomState()
+	if roster.Status != playing || roster.ID != first || second == "" || second == first || roster.MatchID == "" || roster.MatchID == second {
+		t.Fatalf("expected another match in the same room, previous %q: %+v", second, roster)
+	}
+	client.game(1)
+	assertAbortedReplay(t, db, second, 2)
+	active, err := db.LoadActiveMatches(t.Context())
+	if err != nil || len(active) != 1 || active[0].Match.ID != roster.MatchID {
+		t.Fatalf("active matches after rematch: %+v (%v)", active, err)
+	}
 }
 
 func TestWebSocketMatch(t *testing.T) {

@@ -210,6 +210,60 @@ func TestListMatchesEmptyIsArray(t *testing.T) {
 	}
 }
 
+func TestDeleteRoomAuthorizesHostAndRemovesRoom(t *testing.T) {
+	server, db := newTestServer(t)
+	host, err := db.CreateGuest(t.Context(), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := db.CreateGuest(t.Context(), "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		server.Config.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+	created := request(http.MethodPost, "/api/rooms", host.Token, `{"gameId":"chess"}`)
+	var summary protocol.RoomSummary
+	if err := json.Unmarshal(created.Body.Bytes(), &summary); err != nil || created.Code != http.StatusCreated || summary.ID == "" {
+		t.Fatalf("create room: %d %s (%v)", created.Code, created.Body, err)
+	}
+	path := "/api/rooms/" + summary.ID
+	for _, tc := range []struct {
+		token   string
+		status  int
+		payload string
+	}{
+		{"", http.StatusUnauthorized, `"code":"unauthorized"`},
+		{guest.Token, http.StatusForbidden, `"code":"forbidden","message":"only the host can close the room"`},
+		{host.Token, http.StatusOK, `"status":"closed"`},
+		{host.Token, http.StatusNotFound, `"code":"room_not_found","message":"room not found"`},
+	} {
+		rec := request(http.MethodDelete, path, tc.token, "")
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.payload) {
+			t.Fatalf("delete room: got %d %s, want %d with %s", rec.Code, rec.Body, tc.status, tc.payload)
+		}
+		if tc.status == http.StatusForbidden {
+			live := request(http.MethodGet, path, "", "")
+			if live.Code != http.StatusOK {
+				t.Fatalf("denied delete removed the room: %d %s", live.Code, live.Body)
+			}
+		}
+		if tc.status == http.StatusOK {
+			list := request(http.MethodGet, "/api/rooms", "", "")
+			if list.Code != http.StatusOK || strings.TrimSpace(list.Body.String()) != `{"rooms":[]}` {
+				t.Fatalf("room remained listed after DELETE: %d %s", list.Code, list.Body)
+			}
+		}
+	}
+}
+
 func TestGameRegistry(t *testing.T) {
 	registry := newGameRegistry()
 	for _, id := range []string{"chess", "xiangqi", "guandan", "doudizhu", "texas_holdem"} {
