@@ -1781,16 +1781,20 @@ func TestMahjongSpectatorViewsHideHandsUnlessTableIsAllBots(t *testing.T) {
 	if !started {
 		t.Fatal("the mixed Mahjong room never started")
 	}
-	guest.command("spectator.view", `{"mode":"all"}`)
-	if frame := guest.read("error"); frame.Code != "forbidden" {
-		t.Fatalf("all-hands view with a human seat: %+v", frame)
-	}
+	// Read the spectator's opening game.state before sending a forbidden
+	// spectator.view command: guest.read("error") discards intervening frames,
+	// which would swallow the opening snapshot once bots finish their swap turns
+	// and wait on the human host.
 	playable := decodeMahjongView(t, readGameState(t, guest))
 	if len(playable.Hands) != 0 {
 		t.Fatalf("hidden view leaked hands in a mixed table: %+v", playable)
 	}
 	if _, ok := playable.HandCounts["s0"]; !ok || len(playable.HandCounts) != 4 {
 		t.Fatalf("hidden view lost the hand counts: %+v", playable)
+	}
+	guest.command("spectator.view", `{"mode":"all"}`)
+	if frame := guest.read("error"); frame.Code != "forbidden" {
+		t.Fatalf("all-hands view with a human seat: %+v", frame)
 	}
 	_ = roomID
 }

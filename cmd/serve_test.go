@@ -889,6 +889,7 @@ func TestMahjongRoomReplayRedactsPrivateSubmissions(t *testing.T) {
 		committed[ev.Version] = ev.ActionJSON
 	}
 	privateTypes := map[string]bool{"swap_submit": true, "void_submit": true, "claim_submit": true}
+	privateCounts := make(map[string]int, len(privateTypes))
 	privateFrames := 0
 	for _, frame := range frames[1:] {
 		var event struct {
@@ -916,6 +917,7 @@ func TestMahjongRoomReplayRedactsPrivateSubmissions(t *testing.T) {
 			continue
 		}
 		privateFrames++
+		privateCounts[event.Type]++
 		if !privateTypes[event.Type] || len(event.Tiles) != 0 || event.Suit != nil {
 			t.Fatalf("frame %d leaks a private event payload: %s", frame.Version, frame.Event)
 		}
@@ -923,9 +925,9 @@ func TestMahjongRoomReplayRedactsPrivateSubmissions(t *testing.T) {
 			t.Fatalf("frame %d action was not redacted to its type: %s", frame.Version, frame.Action)
 		}
 	}
-	t.Logf("%d of %d replay frames carried a redacted private submission", privateFrames, len(frames)-1)
-	if privateFrames != 6 {
-		t.Fatalf("Sichuan hand redacted %d private frames, want the 3 swap + 3 void submissions", privateFrames)
+	t.Logf("%d of %d replay frames carried a redacted private submission (%v)", privateFrames, len(frames)-1, privateCounts)
+	if privateCounts["swap_submit"] != 3 || privateCounts["void_submit"] != 3 {
+		t.Fatalf("Sichuan hand redacted %v, want 3 swap_submit + 3 void_submit (plus any claim_submit)", privateCounts)
 	}
 	var view struct {
 		Hands map[engine.SeatID][]json.RawMessage `json:"hands"`
