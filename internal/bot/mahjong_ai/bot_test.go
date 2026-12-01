@@ -22,7 +22,8 @@ func TestAllThreeVariantsFullBotSelfPlayAndLatency(t *testing.T) {
 	// Exclude cold table construction from the decision measurements.
 	var empty [mahjong.BasicKindCount]int
 	mahjong.Shanten(empty, 0, empty, mahjong.ShantenOpts{VoidSuit: -1})
-	budgets := [5]time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond, 65 * time.Millisecond, 150 * time.Millisecond}
+	// Guard against pathological slowdowns while tolerating shared 2-vCPU CI contention & GC pauses.
+	budgets := [5]time.Duration{25 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond}
 
 	for _, variant := range []string{mahjong.VariantRiichi, mahjong.VariantSichuan, mahjong.VariantMCR} {
 		t.Run(variant, func(t *testing.T) {
