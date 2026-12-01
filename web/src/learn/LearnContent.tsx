@@ -5,6 +5,7 @@ import { ChessGuide } from "./ChessGuide"
 import { DoudizhuGuide } from "./DoudizhuGuide"
 import { GuandanGuide } from "./GuandanGuide"
 import { HoldemGuide } from "./HoldemGuide"
+import { MahjongGuide } from "./MahjongGuide"
 import { XiangqiGuide } from "./XiangqiGuide"
 
 export const LEARN_GAMES: { id: GameId; label: string }[] = [
@@ -13,6 +14,7 @@ export const LEARN_GAMES: { id: GameId; label: string }[] = [
   { id: "guandan", label: "掼蛋" },
   { id: "doudizhu", label: "斗地主" },
   { id: "texas_holdem", label: "德州扑克" },
+  { id: "mahjong", label: "麻将" },
 ]
 
 /** 可折叠的小节标题；compact 时字号与间距更紧凑。 */
@@ -160,6 +162,7 @@ export function LearnContent({
       {tab === "guandan" && <GuandanGuide compact={compact} />}
       {tab === "doudizhu" && <DoudizhuGuide compact={compact} />}
       {tab === "texas_holdem" && <HoldemGuide compact={compact} />}
+      {tab === "mahjong" && <MahjongGuide compact={compact} />}
 
       {!compact && (
         <div className="mt-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50 p-4">

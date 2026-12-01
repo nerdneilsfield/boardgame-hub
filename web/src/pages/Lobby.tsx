@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { createRoom, deleteRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
-import type { DoudizhuConfig, GameId, GuandanConfig, HoldemConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
+import type { DoudizhuConfig, GameId, GuandanConfig, HoldemConfig, MahjongConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
 import { Button } from "../components/Button"
 import { PrefsToolbar } from "../components/PrefsToolbar"
@@ -13,6 +13,7 @@ export const GAME_LABELS: Record<GameId, string> = {
   guandan: "掼蛋",
   doudizhu: "斗地主",
   texas_holdem: "德州扑克",
+  mahjong: "麻将",
 }
 
 const GAME_BADGES: Record<GameId, { short: string; className: string }> = {
@@ -21,6 +22,7 @@ const GAME_BADGES: Record<GameId, { short: string; className: string }> = {
   guandan: { short: "掼蛋", className: "bg-emerald-100 text-emerald-800" },
   doudizhu: { short: "斗地主", className: "bg-orange-100 text-orange-800 ring-1 ring-inset ring-orange-300/70" },
   texas_holdem: { short: "德扑", className: "bg-indigo-100 text-indigo-800 ring-1 ring-inset ring-indigo-300/70" },
+  mahjong: { short: "麻将", className: "bg-teal-100 text-teal-800 ring-1 ring-inset ring-teal-300/70" },
 }
 
 const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
@@ -44,6 +46,9 @@ const REASON_LABELS: Record<string, string> = {
   landlord_win: "地主获胜",
   peasants_win: "农民获胜",
   holdem_win: "德扑夺冠",
+  mahjong_riichi: "立直麻将完赛",
+  mahjong_sichuan: "四川麻将完赛",
+  mahjong_mcr: "国标麻将完赛",
   aborted: "中止",
 }
 
@@ -236,6 +241,50 @@ const BLIND_DEFS: { id: string; smallBlind: number; bigBlind: number }[] = [
 ]
 
 const defaultHoldem = (): HoldemSetup => ({ startingStack: 1000, smallBlind: 10, bigBlind: 20, blindEscalation: false })
+
+/* ---------- 麻将 创建配置 ---------- */
+
+type MahjongVariant = "riichi" | "sichuan" | "mcr"
+type MahjongLength = "single" | "east" | "south"
+
+/** 发送给 POST /api/rooms 的麻将规则：共享契约字段全部展开。 */
+type MahjongSetup = Required<MahjongConfig>
+
+const MAHJONG_PRESETS: Record<MahjongVariant, { label: string; tagline: string; detail: string; setup: Omit<MahjongSetup, "variant" | "matchLength"> }> = {
+  riichi: {
+    label: "日本立直麻将",
+    tagline: "立直 · 番符 · 宝牌",
+    detail: "25,000 起 · 赤宝牌 / 食断 / 多响 · 立直供托与里宝牌",
+    setup: { redDora: true, kuitan: true, multiRon: true, startScore: 0, swapThree: true, maxFan: 4, selfDrawBonus: "add_base", flowersEnabled: true, minFan: 8 },
+  },
+  sichuan: {
+    label: "四川血战到底",
+    tagline: "血战 · 定缺 · 查花猪",
+    detail: "换三张 / 定缺 · 封顶 4 番 · 自摸加底 · 无花牌无赤牌",
+    setup: { redDora: false, kuitan: true, multiRon: true, startScore: 0, swapThree: true, maxFan: 4, selfDrawBonus: "add_base", flowersEnabled: false, minFan: 8 },
+  },
+  mcr: {
+    label: "国标麻将",
+    tagline: "81 番种 · 起和 8 番",
+    detail: "含花牌 · 起和 8 番 · 推不倒与国标配牌",
+    setup: { redDora: false, kuitan: true, multiRon: true, startScore: 0, swapThree: true, maxFan: 4, selfDrawBonus: "add_base", flowersEnabled: true, minFan: 8 },
+  },
+}
+
+const defaultMahjong = (variant: MahjongVariant = "riichi"): MahjongSetup => ({ variant, matchLength: "east", ...MAHJONG_PRESETS[variant].setup })
+
+const MAHJONG_LENGTHS: { id: MahjongLength; label: string; hint: string }[] = [
+  { id: "single", label: "单局", hint: "只打一手，立刻结算" },
+  { id: "east", label: "东风战", hint: "东一 ~ 东四局" },
+  { id: "south", label: "半庄战", hint: "东场 + 南场共八局" },
+]
+
+const MAHJONG_MAX_FAN = [3, 4, 5, 6] as const
+const MAHJONG_MIN_FAN = [4, 8] as const
+
+function patchMahjong(prev: MahjongSetup, patch: Partial<MahjongSetup>): MahjongSetup {
+  return { ...prev, ...patch }
+}
 
 /* ---------- 视觉组件 ---------- */
 
@@ -468,6 +517,40 @@ function HoldemEmblem() {
   )
 }
 
+/** 麻将：玉白「中」「發」双牌徽章。 */
+function MahjongEmblem() {
+  const serif = '"Noto Serif SC", "Songti SC", "STKaiti", "KaiTi", serif'
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <defs>
+        <linearGradient id="emb-mj-ivory" x1="0" y1="0" x2="0.35" y2="1">
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset="1" stopColor="#efe8d2" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="40" cy="44" rx="24" ry="3" fill="#000" opacity="0.25" />
+      <g transform="rotate(-9 30 30)">
+        <rect x="17" y="8" width="25" height="35" rx="4" fill="url(#emb-mj-ivory)" stroke="#c9bfa3" strokeWidth="1" />
+        <rect x="20.5" y="11.5" width="18" height="28" rx="2" fill="none" stroke="#1d4ed8" strokeWidth="0.8" opacity="0.45" />
+        <text x="29.5" y="34" textAnchor="middle" fontSize="23" fontWeight="700" fill="#c81e1e" fontFamily={serif}>
+          中
+        </text>
+      </g>
+      <g transform="rotate(9 51 30)">
+        <rect x="38.5" y="8" width="25" height="35" rx="4" fill="url(#emb-mj-ivory)" stroke="#c9bfa3" strokeWidth="1" />
+        <text x="51" y="34" textAnchor="middle" fontSize="21" fontWeight="700" fill="#15803d" fontFamily={serif}>
+          發
+        </text>
+        <circle cx="59.5" cy="13" r="2.6" fill="#fbbf24" stroke="#92400e" strokeWidth="0.6" />
+      </g>
+      <g fill="#0f766e" opacity="0.85">
+        <circle cx="30" cy="7" r="1.6" />
+        <circle cx="51" cy="7" r="1.6" />
+      </g>
+    </svg>
+  )
+}
+
 const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => ReactNode; banner: string; glow: string }[] = [
   {
     id: "chess",
@@ -508,6 +591,14 @@ const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => Re
     emblem: HoldemEmblem,
     banner: "from-slate-900 via-blue-900 to-indigo-950",
     glow: "ring-sky-400",
+  },
+  {
+    id: "mahjong",
+    title: "麻将",
+    tagline: "立直 / 川麻 / 国标 · 四家牌桌与 AI",
+    emblem: MahjongEmblem,
+    banner: "from-teal-900 via-emerald-900 to-stone-900",
+    glow: "ring-teal-400",
   },
 ]
 
@@ -552,6 +643,7 @@ export function Lobby() {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [doudizhu, setDoudizhu] = useState<DoudizhuSetup>(defaultDoudizhu)
   const [holdem, setHoldem] = useState<HoldemSetup>(defaultHoldem)
+  const [mahjong, setMahjong] = useState<MahjongSetup>(() => defaultMahjong("riichi"))
   const [timeControl, setTimeControl] = useState<TimeControl | null>(PRESETS[0]!.value)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -622,6 +714,7 @@ export function Lobby() {
     if (gameId === "guandan") return { gameId, config: guandan, timeControl: null }
     if (gameId === "doudizhu") return { gameId, config: doudizhu, timeControl: null }
     if (gameId === "texas_holdem") return { gameId, config: holdem, timeControl: null }
+    if (gameId === "mahjong") return { gameId, config: mahjong, timeControl: null }
     return { gameId, config: undefined, timeControl }
   }
 
@@ -717,7 +810,7 @@ export function Lobby() {
       {/* 游戏选择 */}
       <section className="mb-8">
         <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {GAME_CARDS.map((card) => {
             const selected = card.id === gameId
             return (
@@ -833,6 +926,126 @@ export function Lobby() {
                 每 6 手盲注翻倍
               </Pill>
             </div>
+          </div>
+        ) : gameId === "mahjong" ? (
+          <div className="space-y-6">
+            <p className="max-w-3xl text-sm leading-6 text-gray-600">
+              四人麻将，可选日本立直、四川血战到底、国标麻将三套规则；四个座位均可由好友或 AI 入座，支持观战与明牌回放。
+            </p>
+            <div>
+              <p className="mb-2 text-sm font-medium text-gray-700">规则方案</p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {(Object.keys(MAHJONG_PRESETS) as MahjongVariant[]).map((id) => {
+                  const def = MAHJONG_PRESETS[id]
+                  const active = mahjong.variant === id
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setMahjong(defaultMahjong(id))}
+                      className={`relative rounded-xl border px-3.5 py-3 text-left transition-all duration-150 active:scale-[0.98] ${
+                        active ? "border-teal-500 bg-teal-50 shadow-sm ring-1 ring-teal-400/60" : "border-gray-300/90 bg-white/90 hover:border-teal-400/70 hover:bg-teal-50/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-sm font-bold ${active ? "text-teal-900" : "text-gray-900"}`}>{def.label}</span>
+                        <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-600">{def.tagline}</span>
+                      </div>
+                      <p className="mt-1 text-xs leading-5 text-gray-600">{def.detail}</p>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <Field label="局制" hint="决定一盘打几手">
+              <div className="flex flex-wrap gap-2">
+                {MAHJONG_LENGTHS.map((opt) => (
+                  <Pill key={opt.id} active={mahjong.matchLength === opt.id} onClick={() => setMahjong((prev) => patchMahjong(prev, { matchLength: opt.id }))} title={opt.hint}>
+                    {opt.label}
+                    <span className="ml-1.5 hidden text-xs font-normal text-gray-500 sm:inline">{opt.hint}</span>
+                  </Pill>
+                ))}
+              </div>
+            </Field>
+
+            {mahjong.variant === "riichi" && (
+              <>
+                <Field label="赤宝牌" hint="红五万/筒/索各一张，额外计宝牌">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.redDora} onClick={() => setMahjong((prev) => patchMahjong(prev, { redDora: true }))}>赤宝牌</Pill>
+                    <Pill active={!mahjong.redDora} onClick={() => setMahjong((prev) => patchMahjong(prev, { redDora: false }))}>无赤牌</Pill>
+                  </div>
+                </Field>
+                <Field label="食断" hint="鸣牌后的断幺九是否计役">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.kuitan} onClick={() => setMahjong((prev) => patchMahjong(prev, { kuitan: true }))}>食断</Pill>
+                    <Pill active={!mahjong.kuitan} onClick={() => setMahjong((prev) => patchMahjong(prev, { kuitan: false }))}>无食断</Pill>
+                  </div>
+                </Field>
+                <Field label="多响" hint="一炮多响时是否允许多家和牌">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.multiRon} onClick={() => setMahjong((prev) => patchMahjong(prev, { multiRon: true }))}>多响</Pill>
+                    <Pill active={!mahjong.multiRon} onClick={() => setMahjong((prev) => patchMahjong(prev, { multiRon: false }))}>头跳</Pill>
+                  </div>
+                </Field>
+              </>
+            )}
+
+            {mahjong.variant === "sichuan" && (
+              <>
+                <Field label="换三张" hint="开局交换三张同花色牌">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.swapThree} onClick={() => setMahjong((prev) => patchMahjong(prev, { swapThree: true }))}>换三张</Pill>
+                    <Pill active={!mahjong.swapThree} onClick={() => setMahjong((prev) => patchMahjong(prev, { swapThree: false }))}>免换三张</Pill>
+                  </div>
+                </Field>
+                <Field label="封顶番数" hint="单局最高计番上限">
+                  <div className="flex flex-wrap gap-1.5">
+                    {MAHJONG_MAX_FAN.map((fan) => (
+                      <button
+                        key={fan}
+                        type="button"
+                        aria-pressed={mahjong.maxFan === fan}
+                        onClick={() => setMahjong((prev) => patchMahjong(prev, { maxFan: fan }))}
+                        className={`h-8 min-w-8 rounded-md border px-2 text-sm font-semibold transition-all active:scale-[0.97] ${
+                          mahjong.maxFan === fan ? "border-teal-500 bg-teal-100 text-teal-900" : "border-gray-300 bg-white text-gray-800 hover:border-teal-400"
+                        }`}
+                      >
+                        {fan} 番
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+                <Field label="自摸加成">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.selfDrawBonus === "add_base"} onClick={() => setMahjong((prev) => patchMahjong(prev, { selfDrawBonus: "add_base" }))}>自摸加底</Pill>
+                    <Pill active={mahjong.selfDrawBonus === "add_fan"} onClick={() => setMahjong((prev) => patchMahjong(prev, { selfDrawBonus: "add_fan" }))}>自摸加番</Pill>
+                  </div>
+                </Field>
+              </>
+            )}
+
+            {mahjong.variant === "mcr" && (
+              <>
+                <Field label="花牌" hint="春夏秋冬 / 梅兰菊竹，摸到补花并计番">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={mahjong.flowersEnabled} onClick={() => setMahjong((prev) => patchMahjong(prev, { flowersEnabled: true }))}>含花牌</Pill>
+                    <Pill active={!mahjong.flowersEnabled} onClick={() => setMahjong((prev) => patchMahjong(prev, { flowersEnabled: false }))}>无花牌</Pill>
+                  </div>
+                </Field>
+                <Field label="起和番数" hint="未达起和番数不可和牌">
+                  <div className="flex flex-wrap gap-2">
+                    {MAHJONG_MIN_FAN.map((fan) => (
+                      <Pill key={fan} active={mahjong.minFan === fan} onClick={() => setMahjong((prev) => patchMahjong(prev, { minFan: fan }))}>
+                        {fan} 番
+                      </Pill>
+                    ))}
+                  </div>
+                </Field>
+              </>
+            )}
           </div>
         ) : gameId === "guandan" ? (
           <div className="space-y-6">
@@ -1056,6 +1269,11 @@ export function Lobby() {
           {gameId === "texas_holdem" && (
             <span className="text-xs text-gray-500">
               2–6 人 · {holdem.startingStack.toLocaleString("en-US")} 筹码 · 盲注 {holdem.smallBlind}/{holdem.bigBlind} · {holdem.blindEscalation ? "每 6 手涨盲" : "不涨盲"}
+            </span>
+          )}
+          {gameId === "mahjong" && (
+            <span className="text-xs text-gray-500">
+              4 人 · {MAHJONG_PRESETS[mahjong.variant].label} · {MAHJONG_LENGTHS.find((l) => l.id === mahjong.matchLength)?.label}
             </span>
           )}
         </div>

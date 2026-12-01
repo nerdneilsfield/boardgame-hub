@@ -1,6 +1,6 @@
 // 前后端共享契约（与 internal/protocol/messages.go 对齐）。
 
-export type GameId = "chess" | "xiangqi" | "guandan" | "doudizhu" | "texas_holdem"
+export type GameId = "chess" | "xiangqi" | "guandan" | "doudizhu" | "texas_holdem" | "mahjong"
 
 export type RoomStatus = "waiting" | "playing" | "finished" | "aborted"
 
@@ -24,8 +24,8 @@ export interface TimeControl {
 
 export interface CreateRoomRequest {
   gameId: GameId
-  /** 游戏私有配置：掼蛋 GuandanConfig、斗地主 DoudizhuConfig、德州 HoldemConfig。 */
-  config?: GuandanConfig | DoudizhuConfig | HoldemConfig
+  /** 游戏私有配置：掼蛋 GuandanConfig、斗地主 DoudizhuConfig、德州 HoldemConfig、麻将 MahjongConfig。 */
+  config?: GuandanConfig | DoudizhuConfig | HoldemConfig | MahjongConfig
   timeControl?: TimeControl | null
 }
 
@@ -52,6 +52,21 @@ export interface HoldemConfig {
   smallBlind?: number
   bigBlind?: number
   blindEscalation?: boolean
+}
+
+/** 麻将规则预设，对齐 internal/engine/mahjong.RuleConfig。 */
+export interface MahjongConfig {
+  variant?: "riichi" | "sichuan" | "mcr"
+  matchLength?: "single" | "east" | "south"
+  redDora?: boolean
+  kuitan?: boolean
+  multiRon?: boolean
+  startScore?: number
+  swapThree?: boolean
+  maxFan?: number
+  selfDrawBonus?: "add_base" | "add_fan"
+  flowersEnabled?: boolean
+  minFan?: number
 }
 
 export interface GuestIdentity {

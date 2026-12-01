@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { Button } from "../components/Button"
 import { GameStage } from "../components/GameStage"
 import { patternLabel, type GuandanView } from "../games/guandan/model"
+import { meldLabel, tileName } from "../games/mahjong/model"
 import { ApiError, getReplay } from "../net/api"
 import type { GameResult, ReplayFrame, ReplayResponse } from "../net/types"
 import { poeticRoomName, poeticRoomSubtitle } from "../utils/poeticNames"
@@ -61,6 +62,10 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
       action?: string
       label?: string
       pattern?: { type?: string; bombTier?: number; length?: number; mainRank?: number }
+      tile?: { kind: number; red?: boolean }
+      tiles?: Array<{ kind: number; red?: boolean }>
+      meldType?: string
+      swapDir?: number
     }
     switch (e.type) {
       case "play":
@@ -78,6 +83,37 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
         return `${nameOf(e.fromSeat)} 向 ${nameOf(e.toSeat)} 进贡`
       case "return_tribute":
         return `${nameOf(e.fromSeat)} 向 ${nameOf(e.toSeat)} 还贡`
+      case "discard":
+        return `${who}打出${e.tile ? `「${tileName(e.tile.kind, e.tile.red)}」` : ""}`
+      case "riichi":
+        return `${who}立直宣言${e.tile ? `，打出「${tileName(e.tile.kind, e.tile.red)}」` : ""}`
+      case "tsumo":
+        return `${who}自摸和牌`
+      case "ron":
+        return `${nameOf(e.fromSeat)} 放铳，${who}荣和`
+      case "pon":
+      case "chi":
+      case "minggang":
+      case "angang":
+      case "kagang":
+      case "kagang_pending":
+        return `${who}${meldLabel(e.meldType ?? e.type)}`
+      case "swap_complete":
+        return `换三张完成（${e.swapDir === 2 ? "对家换" : e.swapDir === 3 ? "逆时针换" : "顺时针换"}）`
+      case "void_complete":
+        return "定缺完成，进入出牌"
+      case "swap_submit":
+        return `${who}已提交换三张`
+      case "void_submit":
+        return `${who}已定缺`
+      case "kyushu":
+        return `${who}宣告九种九牌流局`
+      case "four_kans":
+        return "四杠散了，本局流局"
+      case "claim_pass":
+        return `${nameOf(e.fromSeat)} 的牌无人鸣牌`
+      case "match_finished":
+        return "本场对局结束"
       case "move":
         return `${who}走子 ${e.uci ?? ""}`
       case "resign":

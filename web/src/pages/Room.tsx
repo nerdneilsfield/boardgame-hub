@@ -7,6 +7,7 @@ import { PrefsToolbar } from "../components/PrefsToolbar"
 import type { ChessView } from "../games/chess/ChessBoard"
 import type { DoudizhuView } from "../games/doudizhu/model"
 import type { HoldemView } from "../games/holdem/model"
+import { PHASE_LABELS as MAHJONG_PHASE_LABELS, WIND_LABELS, type MahjongView } from "../games/mahjong/model"
 import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import { LearnContent } from "../learn/LearnContent"
 import { deleteRoom, getRoom } from "../net/api"
@@ -54,6 +55,10 @@ const SPECTATOR_VIEW_OPTIONS: Record<string, { mode: SpectatorViewMode; label: s
     { mode: "hidden", label: "隐藏底牌" },
     { mode: "all", label: "全部明牌" },
   ],
+  mahjong: [
+    { mode: "hidden", label: "隐藏手牌" },
+    { mode: "all", label: "四家明牌" },
+  ],
 }
 
 /** 观战视角缺省值与后端 defaultSpectatorView 对齐。 */
@@ -61,10 +66,11 @@ const DEFAULT_SPECTATOR_VIEW: Record<string, SpectatorViewMode> = {
   guandan: "team0",
   doudizhu: "landlord",
   texas_holdem: "hidden",
+  mahjong: "hidden",
 }
 
-/** 终局原因（斗地主 / 德州的非和棋结果不应显示“和棋”）。 */
-const NO_DRAW_GAMES = new Set(["guandan", "doudizhu", "texas_holdem"])
+/** 终局原因（斗地主 / 德州 / 麻将的非和棋结果不应显示“和棋”）。 */
+const NO_DRAW_GAMES = new Set(["guandan", "doudizhu", "texas_holdem", "mahjong"])
 
 export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const guest = useSession((s) => s.guest)
@@ -192,6 +198,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const guandanInfo = room?.gameId === "guandan" && game?.view ? (game.view as GuandanView) : null
   const doudizhuInfo = room?.gameId === "doudizhu" && game?.view ? (game.view as DoudizhuView) : null
   const holdemInfo = room?.gameId === "texas_holdem" && game?.view ? (game.view as HoldemView) : null
+  const mahjongInfo = room?.gameId === "mahjong" && game?.view ? (game.view as MahjongView) : null
 
   const canMove = !!room && !!game && room.myRole === "player" && iAmActive && !room.paused && !finished
   // 接管仅限观战且未占座者：已占座玩家（含房主）点接管会被后端 403。
@@ -284,6 +291,14 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         else if (holdemAction === "fold") playSound("card_pass")
         else if (holdemAction === "check") playSound("card_select")
         if (communityCount > prev.community) playSound("card_flip")
+      } else if (room.gameId === "mahjong") {
+        if (eventType === "discard") playSound("tile_discard")
+        else if (eventType === "riichi") playSound("tile_riichi")
+        else if (eventType === "tsumo" || eventType === "ron") playSound("tile_hu")
+        else if (eventType === "pon" || eventType === "chi" || eventType === "minggang" || eventType === "angang" || eventType === "kagang" || eventType === "kagang_pending") playSound("tile_meld")
+        else if (eventType === "swap_complete" || eventType === "void_complete") playSound("card_pass")
+        else if (eventType === "kyushu" || eventType === "four_kans") playSound("game_draw")
+        else if (eventType === "next_hand") playSound("card_flip")
       }
     } else if (!prev.myActive && myActive && !game.result.finished && room.status === "playing") {
       // 轮到我：轻提示（与走子音效不在同一帧）
@@ -295,7 +310,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
   const opponentThinking = !!twoSeat && !!room && thinkingSeats.some((id) => id !== mySeatId)
   // 观战：是否允许“全部明牌”（所有已占座席位都是 Bot）。
   const allSeatsAreBots = !!room && room.seats.filter((s) => s.type === "bot" || !!s.userId).every((s) => s.type === "bot")
-  const hasSpectatorSwitcher = !!room && (room.gameId === "guandan" || room.gameId === "doudizhu" || (room.gameId === "texas_holdem" && allSeatsAreBots))
+  const hasSpectatorSwitcher = !!room && (room.gameId === "guandan" || room.gameId === "doudizhu" || room.gameId === "mahjong" || (room.gameId === "texas_holdem" && allSeatsAreBots))
   const showSpectatorSwitcher = hasSpectatorSwitcher && room?.myRole === "spectator" && isPlaying
   const spectatorOptions = room ? (SPECTATOR_VIEW_OPTIONS[room.gameId] ?? []) : []
   const activeSpectatorView: SpectatorViewMode = room?.spectatorView ?? (room ? (DEFAULT_SPECTATOR_VIEW[room.gameId] ?? "hidden") : "hidden")
@@ -360,6 +375,9 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
     : ""
   const holdemStatus = holdemInfo
     ? `第 ${holdemInfo.handNumber} 手 · 盲注 ${formatChips(holdemInfo.smallBlind)}/${formatChips(holdemInfo.bigBlind)} · 底池 ${formatChips(holdemInfo.pot)}`
+    : ""
+  const mahjongStatus = mahjongInfo
+    ? `${WIND_LABELS[Math.max(0, Math.min(3, mahjongInfo.roundWind))] ?? "东"}风 ${mahjongInfo.handNumber} 手 · 余牌 ${mahjongInfo.wallRemaining} · ${MAHJONG_PHASE_LABELS[mahjongInfo.phase] ?? mahjongInfo.phase}`
     : ""
   const cardStatus = doudizhuStatus || holdemStatus
 
@@ -540,6 +558,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
             )}
             {!finished && guandanStatus && <span className="text-xs text-gray-500">{guandanStatus}</span>}
             {!finished && cardStatus && <span className="text-xs text-gray-500">{cardStatus}</span>}
+            {!finished && mahjongStatus && <span className="text-xs text-gray-500">{mahjongStatus}</span>}
           </div>
         </div>
 
@@ -695,6 +714,7 @@ function seatLabel(gameId: string, index: number): string {
   if (gameId === "guandan") return index % 2 === 0 ? `红队 ${index + 1} 号` : `蓝队 ${index + 1} 号`
   if (gameId === "doudizhu") return `${index + 1} 号位`
   if (gameId === "texas_holdem") return `座位 ${index + 1}`
+  if (gameId === "mahjong") return ["东家", "南家", "西家", "北家"][index] ?? `席位 ${index + 1}`
   return `席位 ${index + 1}`
 }
 

@@ -3,7 +3,7 @@ import { PrefsToolbar } from "../components/PrefsToolbar"
 import type { GameId } from "../net/types"
 import { navigate } from "./Lobby"
 
-const VALID: GameId[] = ["chess", "xiangqi", "guandan", "doudizhu", "texas_holdem"]
+const VALID: GameId[] = ["chess", "xiangqi", "guandan", "doudizhu", "texas_holdem", "mahjong"]
 
 /** 从 /learn 或 /learn/:gameId 解析当前游戏，非法值回落到 chess。 */
 export function parseLearnGame(segment: string | undefined): GameId {
@@ -29,7 +29,7 @@ export function Learn({ gameId }: { gameId: GameId }) {
             </button>
             <div>
               <h1 className="text-2xl font-bold tracking-wide text-amber-50">规则与学习中心</h1>
-              <p className="text-xs text-amber-200/80">Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克</p>
+              <p className="text-xs text-amber-200/80">Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克 / 麻将</p>
             </div>
           </div>
           <PrefsToolbar gameId={gameId} surface="dark" />

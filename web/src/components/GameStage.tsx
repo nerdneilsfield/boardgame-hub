@@ -4,6 +4,8 @@ import type { DoudizhuView } from "../games/doudizhu/model"
 import { GuandanTable, type GuandanTableSeatMeta, type GuandanView } from "../games/guandan/GuandanTable"
 import { HoldemTable } from "../games/holdem/HoldemTable"
 import type { HoldemTableSeatMeta, HoldemView } from "../games/holdem/model"
+import { MahjongTable } from "../games/mahjong/MahjongTable"
+import type { MahjongTableSeatMeta, MahjongView } from "../games/mahjong/model"
 import { XiangqiBoard, type XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import type { EngineHintPayload, GameId, SpectatorViewMode } from "../net/types"
 
@@ -124,6 +126,24 @@ export function GameStage({
           mySeatId={mySeatId}
           canMove={canMove}
           seatsMeta={(meta ?? fallbackMeta(v.seats)) as HoldemTableSeatMeta[]}
+          spectatorView={spectatorView}
+          thinkingSeats={thinkingSeats}
+          engineHint={engineHint}
+          hintLoading={hintLoading}
+          onAction={(action) => submit(action as unknown as Record<string, unknown>)}
+        />
+      )
+    }
+    case "mahjong": {
+      const v = view as MahjongView | null
+      if (!v || !Array.isArray(v.seats)) return <Placeholder />
+      return (
+        <MahjongTable
+          view={v}
+          legalActions={legalActions}
+          mySeatId={mySeatId}
+          canMove={canMove}
+          seatsMeta={(meta ?? fallbackMeta(v.seats)) as MahjongTableSeatMeta[]}
           spectatorView={spectatorView}
           thinkingSeats={thinkingSeats}
           engineHint={engineHint}

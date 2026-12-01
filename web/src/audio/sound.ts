@@ -19,6 +19,10 @@ export type SoundKind =
   | "chip_bet"
   | "chip_allin"
   | "card_flip"
+  | "tile_discard"
+  | "tile_meld"
+  | "tile_riichi"
+  | "tile_hu"
 
 let ctx: AudioContext | null = null
 
@@ -214,6 +218,42 @@ const RECIPES: Record<SoundKind, Recipe> = {
   card_flip: {
     voices: [{ freq: 940, duration: 0.04, type: "triangle", gain: 0.18, decay: true }],
     noise: { duration: 0.07, gain: 0.34, filter: "bandpass", cutoff: 4200, sweep: 1600, q: 0.9 },
+  },
+  // 麻将打牌：清脆的玉石拍桌，高频窄带敲击带一点木质头。
+  tile_discard: {
+    voices: [
+      { freq: 1040, duration: 0.03, type: "triangle", gain: 0.3, decay: true },
+      { freq: 520, at: 0.004, duration: 0.05, gain: 0.24, decay: true },
+    ],
+    noise: { duration: 0.045, gain: 0.44, filter: "bandpass", cutoff: 3200, q: 6 },
+  },
+  // 鸣牌：一轻一重的双击，前一声亮、后一声实。
+  tile_meld: {
+    voices: [
+      { freq: 760, duration: 0.04, type: "triangle", gain: 0.3, decay: true },
+      { freq: 560, at: 0.06, duration: 0.06, gain: 0.34, decay: true },
+    ],
+    noises: [
+      { at: 0, duration: 0.02, gain: 0.48, filter: "bandpass", cutoff: 2600, q: 7 },
+      { at: 0.06, duration: 0.026, gain: 0.52, filter: "bandpass", cutoff: 1900, q: 6 },
+    ],
+  },
+  // 立直：清亮的两音上行使，像落下一声玉磬。
+  tile_riichi: {
+    voices: [
+      { freq: 988, duration: 0.13, type: "triangle", gain: 0.34, decay: true },
+      { freq: 1319, at: 0.1, duration: 0.26, type: "triangle", gain: 0.36, decay: true },
+      { freq: 1976, at: 0.1, duration: 0.2, type: "sine", gain: 0.16, decay: true },
+    ],
+  },
+  // 和牌：明亮的大三和弦上行琶音，收束在高音。
+  tile_hu: {
+    voices: [
+      { freq: 659, duration: 0.14, type: "triangle", gain: 0.34, decay: true },
+      { freq: 831, at: 0.11, duration: 0.14, type: "triangle", gain: 0.34, decay: true },
+      { freq: 988, at: 0.22, duration: 0.16, type: "triangle", gain: 0.35, decay: true },
+      { freq: 1319, at: 0.34, duration: 0.34, type: "triangle", gain: 0.38, decay: true },
+    ],
   },
 }
 
