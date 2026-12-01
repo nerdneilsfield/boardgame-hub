@@ -20,6 +20,7 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/doudizhu_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/holdem_ai"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/mahjong_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/uci"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/xiangqi_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/buildinfo"
@@ -28,6 +29,7 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/holdem"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/mahjong"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/xiangqi"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
@@ -76,6 +78,7 @@ func newGameRegistry() *engine.Registry {
 	registry.Register(xiangqi.New())
 	registry.Register(doudizhu.New())
 	registry.Register(holdem.New())
+	registry.Register(mahjong.New())
 	return &registry
 }
 
@@ -91,6 +94,7 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 	bots.Register("guandan", guandan_ai.New())
 	bots.Register("doudizhu", doudizhu_ai.New())
 	bots.Register("texas_holdem", holdem_ai.New())
+	bots.Register("mahjong", mahjong_ai.New())
 	if pool := registerUCI(logger, &bots, "chess", "stockfish", opts.stockfishPath, ""); pool != nil {
 		defer func() { _ = pool.Close() }()
 	}
@@ -412,9 +416,12 @@ func matchReplay(st *store.Store, registry *engine.Registry) http.HandlerFunc {
 // replayFrames rebuilds a finished match step by step. The initial frame is
 // version 1 with the public projection of the initial snapshot; every event
 // produces version+1. Views use the public Project(state, "") so hidden
-// information stays hidden throughout; only the final frame of a game whose
-// public view hides hands (detected by a handCounts field) also carries every
-// seat's hand so a post-mortem review can see all cards.
+// information stays hidden throughout, and every event is passed through
+// ProjectEvent(..., "") so engine-declared private payloads (Mahjong's
+// swap_submit / void_submit / claim_submit) never reach a public response;
+// only the final frame of a game whose public view hides hands (detected by a
+// handCounts field) also carries every seat's hand so a post-mortem review can
+// see all cards.
 func replayFrames(rules engine.GameEngine, replay store.ReplayData) ([]ReplayFrame, error) {
 	state, err := rules.UnmarshalState(replay.InitialSnapshotJSON)
 	if err != nil {
@@ -454,12 +461,60 @@ func replayFrames(rules engine.GameEngine, replay store.ReplayData) ([]ReplayFra
 		if ev.Version == replay.Match.Version {
 			result = persisted
 		}
+		event, private, err := publicEvent(rules, ev.EventJSON)
+		if err != nil {
+			return nil, fmt.Errorf("replay version %d: %w", ev.Version, err)
+		}
 		frames = append(frames, ReplayFrame{
-			Version: ev.Version, SeatID: engine.SeatID(ev.SeatID), Action: ev.ActionJSON, Event: ev.EventJSON,
+			Version: ev.Version, SeatID: engine.SeatID(ev.SeatID), Action: publicAction(ev.ActionJSON, private), Event: event,
 			View: view, Result: result,
 		})
 	}
 	return frames, nil
+}
+
+// publicEvent projects a persisted event through the engine's public view. The
+// second result reports that the engine marked the event private, which is what
+// Mahjong does for the submissions whose payload is secret (the three tiles a
+// seat swaps away, the chosen void suit, a claim intent). A projection failure
+// is returned rather than swallowed: guessing would risk publishing the very
+// payload the projection exists to remove.
+func publicEvent(rules engine.GameEngine, raw json.RawMessage) (json.RawMessage, bool, error) {
+	if len(raw) == 0 {
+		return raw, false, nil
+	}
+	projected, err := rules.ProjectEvent(raw, "")
+	if err != nil {
+		return nil, false, err
+	}
+	if len(projected) == 0 {
+		return raw, false, nil
+	}
+	var probe struct {
+		Private bool `json:"private"`
+	}
+	if json.Unmarshal(projected, &probe) != nil {
+		return projected, false, nil
+	}
+	return projected, probe.Private, nil
+}
+
+// publicAction drops everything a private event would have revealed about the
+// action itself, keeping only its type so the replay still shows that the seat
+// submitted something without disclosing the hidden tiles or suit.
+func publicAction(raw json.RawMessage, private bool) json.RawMessage {
+	if !private || len(raw) == 0 {
+		return raw
+	}
+	var probe struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &probe) != nil || probe.Type == "" {
+		return mustJSON(struct{}{})
+	}
+	return mustJSON(struct {
+		Type string `json:"type"`
+	}{Type: probe.Type})
 }
 
 // publicResult guarantees winners serialises as [] rather than null.

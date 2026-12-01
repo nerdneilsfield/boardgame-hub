@@ -21,11 +21,14 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/mahjong_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/holdem"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/mahjong"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/xiangqi"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/room"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
@@ -266,7 +269,7 @@ func TestDeleteRoomAuthorizesHostAndRemovesRoom(t *testing.T) {
 
 func TestGameRegistry(t *testing.T) {
 	registry := newGameRegistry()
-	for _, id := range []string{"chess", "xiangqi", "guandan", "doudizhu", "texas_holdem"} {
+	for _, id := range []string{"chess", "xiangqi", "guandan", "doudizhu", "texas_holdem", "mahjong"} {
 		if registry.Lookup(id) == nil {
 			t.Errorf("game %s is not registered", id)
 		}
@@ -763,5 +766,243 @@ func TestResolveNNUEOrder(t *testing.T) {
 	}
 	if got := resolveNNUE("", filepath.Join(t.TempDir(), "pikafish")); got != "" {
 		t.Fatalf("no nnue must be empty: %q", got)
+	}
+}
+
+// newMahjongTestServer is newTestServer with the built-in Mahjong AI
+// registered, so an all-bot room can play itself through the real HTTP mux.
+func newMahjongTestServer(t *testing.T) (*httptest.Server, *store.Store) {
+	t.Helper()
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "mahjong-selfplay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registry := newGameRegistry()
+	var bots bot.Registry
+	bots.Register("mahjong", mahjong_ai.New())
+	manager := room.NewManager(t.Context(), db, registry, zap.NewNop(), bot.NewScheduler(0, 10*time.Second), &bots)
+	t.Cleanup(manager.Close)
+	server := httptest.NewServer(newHTTPMux(db, manager, registry, zap.NewNop()))
+	t.Cleanup(server.Close)
+	return server, db
+}
+
+// TestMahjongRoomReplayRedactsPrivateSubmissions runs a whole Sichuan hand in a
+// real all-bot room and then reads it back from the public replay endpoint: the
+// swap-three and choose-void submissions must arrive stripped to their action
+// type, no private tiles anywhere, and only the final frame carrying hands.
+func TestMahjongRoomReplayRedactsPrivateSubmissions(t *testing.T) {
+	server, db := newMahjongTestServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	host, err := db.CreateGuest(ctx, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	create, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/rooms",
+		strings.NewReader(`{"gameId":"mahjong","config":{"variant":"sichuan","matchLength":"single"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	create.Header.Set("Authorization", "Bearer "+host.Token)
+	resp, err := server.Client().Do(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created protocol.RoomSummary
+	decodeErr := json.NewDecoder(resp.Body).Decode(&created)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || decodeErr != nil || created.GameID != "mahjong" || created.SeatCount != 4 {
+		t.Fatalf("create room: HTTP %d, %v, %+v", resp.StatusCode, decodeErr, created)
+	}
+
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	send := func(frame protocol.WSEnvelope) {
+		t.Helper()
+		if writeErr := wsjson.Write(ctx, ws, frame); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	send(protocol.WSEnvelope{Type: "room.join", RoomID: created.ID, Token: host.Token, Role: "spectator"})
+	for i := range created.SeatCount {
+		send(protocol.WSEnvelope{
+			Type: "room.seat_config", Payload: fmt.Appendf(nil, `{"seatId":"s%d","type":"bot","botLevel":3}`, i),
+		})
+	}
+	send(protocol.WSEnvelope{Type: "room.start"})
+	var final protocol.GameState
+	for {
+		var frame protocol.WSEnvelope
+		if readErr := wsjson.Read(ctx, ws, &frame); readErr != nil {
+			t.Fatalf("read game state: %v", readErr)
+		}
+		switch frame.Type {
+		case "error":
+			t.Fatalf("room error: %s (%s)", frame.Message, frame.Code)
+		case "game.state":
+			if decodeErr = json.Unmarshal(frame.Payload, &final); decodeErr != nil {
+				t.Fatalf("decode game state: %v", decodeErr)
+			}
+			var view struct {
+				Hands map[engine.SeatID][]json.RawMessage `json:"hands"`
+				Phase string                              `json:"phase"`
+			}
+			if decodeErr = json.Unmarshal(final.View, &view); decodeErr != nil {
+				t.Fatalf("decode spectator view: %v", decodeErr)
+			}
+			if len(view.Hands) != 0 || strings.Contains(string(final.View), `"dealKey"`) {
+				t.Fatalf("the live spectator view leaked private state: %s", final.View)
+			}
+		}
+		if final.Result.Finished {
+			break
+		}
+	}
+	if final.Result.Reason != "mahjong_sichuan" || len(final.Result.Winners) == 0 {
+		t.Fatalf("live result: %+v", final.Result)
+	}
+
+	status, body := doRequest(t, server, http.MethodGet, "/api/matches/"+created.ID+"/replay", "")
+	if status != http.StatusOK {
+		t.Fatalf("replay: status %d body %s", status, body)
+	}
+	if strings.Contains(body, "secret-seed-bytes") || strings.Contains(body, `"dealKey"`) {
+		t.Fatal("the replay body leaks the deal key or seed")
+	}
+	match, frames := decodeReplay(t, body)
+	if match.GameID != "mahjong" || match.Status != "finished" || match.Version != final.Version ||
+		len(frames) != int(final.Version) {
+		t.Fatalf("replay summary: %+v with %d frames, want %d", match, len(frames), final.Version)
+	}
+
+	persisted, err := db.LoadReplay(t.Context(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed := make(map[int64]json.RawMessage, len(persisted.Events))
+	for _, ev := range persisted.Events {
+		committed[ev.Version] = ev.ActionJSON
+	}
+	privateTypes := map[string]bool{"swap_submit": true, "void_submit": true, "claim_submit": true}
+	privateFrames := 0
+	for _, frame := range frames[1:] {
+		var event struct {
+			Type    string          `json:"type"`
+			Private bool            `json:"private"`
+			Tiles   json.RawMessage `json:"tiles"`
+			Suit    *int            `json:"suit"`
+		}
+		if err = json.Unmarshal(frame.Event, &event); err != nil {
+			t.Fatalf("frame %d event: %v (%s)", frame.Version, err, frame.Event)
+		}
+		var action map[string]json.RawMessage
+		if err = json.Unmarshal(frame.Action, &action); err != nil {
+			t.Fatalf("frame %d action: %v (%s)", frame.Version, err, frame.Action)
+		}
+		if !event.Private {
+			if privateTypes[event.Type] {
+				t.Fatalf("frame %d is not marked private: %s", frame.Version, frame.Event)
+			}
+			// Public actions arrive exactly as persisted, so no existing game
+			// replay changed shape.
+			if string(frame.Action) != string(committed[frame.Version]) {
+				t.Fatalf("frame %d action = %s, want the persisted %s", frame.Version, frame.Action, committed[frame.Version])
+			}
+			continue
+		}
+		privateFrames++
+		if !privateTypes[event.Type] || len(event.Tiles) != 0 || event.Suit != nil {
+			t.Fatalf("frame %d leaks a private event payload: %s", frame.Version, frame.Event)
+		}
+		if len(action) != 1 || action["type"] == nil {
+			t.Fatalf("frame %d action was not redacted to its type: %s", frame.Version, frame.Action)
+		}
+	}
+	t.Logf("%d of %d replay frames carried a redacted private submission", privateFrames, len(frames)-1)
+	if privateFrames != 6 {
+		t.Fatalf("Sichuan hand redacted %d private frames, want the 3 swap + 3 void submissions", privateFrames)
+	}
+	var view struct {
+		Hands map[engine.SeatID][]json.RawMessage `json:"hands"`
+	}
+	if err = json.Unmarshal(frames[len(frames)-1].View, &view); err != nil || len(view.Hands) != 4 {
+		t.Fatalf("the final frame must carry every hand: %v (%s)", err, frames[len(frames)-1].View)
+	}
+	for _, frame := range frames[:len(frames)-1] {
+		if strings.Contains(string(frame.View), `"hands"`) {
+			t.Fatalf("frame %d exposes hands before the match ended", frame.Version)
+		}
+	}
+}
+
+// TestPublicEventPrivacyPerEngine pins the projection the replay relies on: the
+// five pre-existing games keep their persisted events byte for byte (a Guandan
+// return-of-tribute only drops its card, which the public view never shows),
+// while Mahjong's secret submissions lose their payload and take the action
+// down to its type.
+func TestPublicEventPrivacyPerEngine(t *testing.T) {
+	unchanged := []struct {
+		name  string
+		rules engine.GameEngine
+		event string
+	}{
+		{"chess", chess.New(), `{"type":"move","uci":"e2e4"}`},
+		{"xiangqi", xiangqi.New(), `{"type":"move","uci":"h2e2"}`},
+		{"doudizhu", doudizhu.New(), `{"type":"play","seat":"s0","cards":[1,2,3]}`},
+		{"texas_holdem", holdem.New(), `{"type":"action","action":"fold","label":"弃牌"}`},
+		{"guandan-play", guandan.New(), `{"type":"play","seat":"s1","cards":[{"id":7,"rank":5,"suit":"S"}]}`},
+	}
+	for _, tc := range unchanged {
+		got, private, err := publicEvent(tc.rules, json.RawMessage(tc.event))
+		if err != nil || private || string(got) != tc.event {
+			t.Fatalf("%s event changed: %s (private=%v)", tc.name, got, private)
+		}
+	}
+	// A Guandan tribute return loses the returned card, which is hidden
+	// information until the card is played.
+	returned := `{"type":"return_tribute","fromSeat":"s1","toSeat":"s0","card":{"id":7,"rank":5,"suit":"S"}}`
+	got, private, err := publicEvent(guandan.New(), json.RawMessage(returned))
+	if err != nil || private || strings.Contains(string(got), `"card"`) || !strings.Contains(string(got), `"return_tribute"`) {
+		t.Fatalf("guandan tribute return was not reduced to its seats: %s", got)
+	}
+
+	// Mahjong marks every submission whose payload is secret.
+	for _, tc := range []struct {
+		name, event, action, want string
+	}{
+		{
+			"swap_submit", `{"type":"swap_submit","seat":"s1","private":true}`,
+			`{"type":"swap_three","tiles":[1,2,3]}`, `{"type":"swap_three"}`,
+		},
+		{
+			"void_submit", `{"type":"void_submit","seat":"s2","private":true}`,
+			`{"type":"choose_void","suit":1}`, `{"type":"choose_void"}`,
+		},
+		{
+			"claim_submit", `{"type":"claim_submit","seat":"s3","private":true}`,
+			`{"type":"ron","windowId":4}`, `{"type":"ron"}`,
+		},
+	} {
+		event, private, projErr := publicEvent(mahjong.New(), json.RawMessage(tc.event))
+		if projErr != nil || !private || strings.Contains(string(event), `"private":false`) {
+			t.Fatalf("%s was not reported private: %s (%v)", tc.name, event, projErr)
+		}
+		action := publicAction(json.RawMessage(tc.action), private)
+		if string(action) != tc.want {
+			t.Fatalf("%s action = %s, want %s", tc.name, action, tc.want)
+		}
+	}
+	// A public Mahjong action keeps its full payload.
+	discard, masked, err := publicEvent(mahjong.New(), json.RawMessage(`{"type":"discard","seat":"s0","tile":{"id":5,"kind":2}}`))
+	if err != nil || masked || !strings.Contains(string(discard), `"tile"`) {
+		t.Fatalf("a public discard was reduced: %s", discard)
+	}
+	if action := publicAction(json.RawMessage(`{"type":"discard","tile":5}`), masked); string(action) != `{"type":"discard","tile":5}` {
+		t.Fatalf("a public action was redacted: %s", action)
 	}
 }

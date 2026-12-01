@@ -19,11 +19,13 @@ import (
 
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot"
 	"github.com/nerdneilsfield/boardgame-hub/internal/bot/guandan_ai"
+	"github.com/nerdneilsfield/boardgame-hub/internal/bot/mahjong_ai"
 	"github.com/nerdneilsfield/boardgame-hub/internal/clock"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/mahjong"
 	"github.com/nerdneilsfield/boardgame-hub/internal/protocol"
 	"github.com/nerdneilsfield/boardgame-hub/internal/store"
 )
@@ -1545,5 +1547,428 @@ func TestVariablePlayerStartRematchAndSpectatorModes(t *testing.T) {
 	p.command("room.rematch", `{"autoStart":true}`)
 	if game := p.game(1); game.Result.Finished || !slices.Equal(game.ActivePlayers, []engine.SeatID{"s0"}) {
 		t.Fatalf("sparse rematch failed: %+v", game)
+	}
+}
+
+// mahjongView is the subset of the Mahjong player view these room tests assert.
+type mahjongView struct {
+	Phase      string                              `json:"phase"`
+	HandNumber int                                 `json:"handNumber"`
+	Hand       []json.RawMessage                   `json:"hand"`
+	Hands      map[engine.SeatID][]json.RawMessage `json:"hands"`
+	HandCounts map[engine.SeatID]int               `json:"handCounts"`
+}
+
+// newMahjongStack wires a Mahjong-only manager with the built-in AI on dbPath
+// and serves its WebSocket endpoint.
+func newMahjongStack(t *testing.T, dbPath string) (*store.Store, *Manager, *httptest.Server) {
+	t.Helper()
+	db, err := store.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules engine.Registry
+	rules.Register(mahjong.New())
+	var bots bot.Registry
+	bots.Register("mahjong", mahjong_ai.New())
+	manager := NewManager(t.Context(), db, &rules, zap.NewNop(), bot.NewScheduler(0, 10*time.Second), &bots)
+	t.Cleanup(func() {
+		manager.Close()
+		_ = db.Close()
+	})
+	if err = manager.RestoreActive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(manager.ServeWS))
+	t.Cleanup(server.Close)
+	return db, manager, server
+}
+
+// readGameState returns the next game.state frame decoded, so a caller that
+// does not know the version (all-bot rooms advance on their own) can still
+// inspect the position that is actually on the wire.
+func readGameState(t *testing.T, c testClient) protocol.GameState {
+	t.Helper()
+	var game protocol.GameState
+	if err := json.Unmarshal(c.read("game.state").Payload, &game); err != nil {
+		t.Fatalf("decode game.state: %v", err)
+	}
+	return game
+}
+
+func decodeMahjongView(t *testing.T, game protocol.GameState) mahjongView {
+	t.Helper()
+	var view mahjongView
+	if err := json.Unmarshal(game.View, &view); err != nil {
+		t.Fatalf("decode mahjong view: %v (%s)", err, game.View)
+	}
+	if strings.Contains(string(game.View), `"dealKey"`) || strings.Contains(string(game.View), `"seed"`) {
+		t.Fatalf("the public Mahjong view leaks the deal key or seed: %s", game.View)
+	}
+	return view
+}
+
+// TestMahjongAllBotRoomsFinishForEveryVariant plays a full hand (and a full
+// East round for Sichuan) through the real room actor: four bots, the server's
+// scheduler, the persisted transitions and the spectator broadcast.
+func TestMahjongAllBotRoomsFinishForEveryVariant(t *testing.T) {
+	cases := []struct {
+		variant string
+		length  string
+		hands   int
+		phases  []string
+	}{
+		// A single-hand match skips hand_result: the hand ends the match.
+		{mahjong.VariantRiichi, mahjong.LengthSingle, 1, []string{mahjong.PhasePlaying}},
+		{mahjong.VariantSichuan, mahjong.LengthEast, 2, []string{
+			mahjong.PhaseSwapThree, mahjong.PhaseChooseVoid, mahjong.PhasePlaying, mahjong.PhaseHandResult,
+		}},
+		{mahjong.VariantMCR, mahjong.LengthSingle, 1, []string{mahjong.PhasePlaying}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.variant, func(t *testing.T) {
+			db, manager, server := newMahjongStack(t, filepath.Join(t.TempDir(), "mahjong-"+tc.variant+".db"))
+			config := fmt.Sprintf(`{"variant":%q,"matchLength":%q}`, tc.variant, tc.length)
+			viewer, id, _ := startAllBots(t, db, manager, server, protocol.CreateRoomRequest{
+				GameID: "mahjong", Config: json.RawMessage(config),
+			}, "")
+			seen := make(map[string]bool)
+			maxHand := 0
+			for version := int64(1); version < 2000; version++ {
+				game := viewer.game(version)
+				view := decodeMahjongView(t, game)
+				seen[view.Phase] = true
+				maxHand = max(maxHand, view.HandNumber)
+				if len(view.Hand) != 0 || view.Hands != nil || len(view.HandCounts) != 4 ||
+					string(game.LegalActions) != "[]" {
+					t.Fatalf("version %d: spectator received a private or malformed state: %s", version, game.View)
+				}
+				if !game.Result.Finished {
+					continue
+				}
+				if len(game.Result.Winners) == 0 || game.Result.Reason != "mahjong_"+tc.variant {
+					t.Fatalf("finished result: %+v", game.Result)
+				}
+				for _, phase := range append(tc.phases, mahjong.PhaseFinished) {
+					if !seen[phase] {
+						t.Fatalf("phase %q never reached, saw %v", phase, seen)
+					}
+				}
+				if maxHand < tc.hands {
+					t.Fatalf("played %d hands, want at least %d", maxHand, tc.hands)
+				}
+				t.Logf("%s %s match finished at version %d after %d hands", tc.variant, tc.length, version, maxHand)
+				replay, err := db.LoadReplay(t.Context(), id)
+				if err != nil || replay.Match.Status != finished || replay.Match.Version != version ||
+					len(replay.Events) != int(version-1) {
+					t.Fatalf("finished match was not fully persisted: %+v (%v)", replay.Match, err)
+				}
+				events := make(map[string]int)
+				for _, ev := range replay.Events {
+					var persisted struct {
+						Type    string `json:"type"`
+						Private bool   `json:"private"`
+					}
+					if err = json.Unmarshal(ev.EventJSON, &persisted); err != nil {
+						t.Fatalf("event %d: %v (%s)", ev.Version, err, ev.EventJSON)
+					}
+					events[persisted.Type]++
+					if !strings.HasPrefix(ev.ActionID, "bot:") {
+						t.Fatalf("event %d came from %q, want a bot action", ev.Version, ev.ActionID)
+					}
+					// A private event persists its type and seat only: the
+					// submitted tiles and the chosen void suit stay out.
+					if persisted.Private &&
+						(strings.Contains(string(ev.EventJSON), `"tiles"`) || strings.Contains(string(ev.EventJSON), `"suit"`)) {
+						t.Fatalf("private event %d leaks its payload: %s", ev.Version, ev.EventJSON)
+					}
+				}
+				if tc.variant == mahjong.VariantSichuan && (events["swap_submit"] == 0 || events["void_submit"] == 0) {
+					t.Fatalf("Sichuan hand recorded no private submission: %v", events)
+				}
+				return
+			}
+			t.Fatalf("all-bot Mahjong %s match did not finish within 2000 versions", tc.variant)
+		})
+	}
+}
+
+// TestMahjongSpectatorViewsHideHandsUnlessTableIsAllBots covers the default
+// hidden view, the four-way "all" view of an all-bot table, and the rejection
+// of "all" as soon as a human takes a seat.
+func TestMahjongSpectatorViewsHideHandsUnlessTableIsAllBots(t *testing.T) {
+	db, manager, server := newMahjongStack(t, filepath.Join(t.TempDir(), "mahjong-views.db"))
+	viewer, roomID, _ := startAllBots(t, db, manager, server, protocol.CreateRoomRequest{
+		GameID: "mahjong", Config: json.RawMessage(`{"variant":"riichi","matchLength":"single"}`),
+	}, "")
+	// Freeze the bots so both views describe the same position.
+	viewer.command("room.pause", "")
+	if roster := viewer.roomState(); !roster.Paused || roster.SpectatorView != "hidden" || roster.Status != playing {
+		t.Fatalf("all-bot spectator roster: %+v", roster)
+	}
+	hidden := decodeMahjongView(t, readGameState(t, viewer))
+	if hidden.Phase == mahjong.PhaseFinished || len(hidden.Hands) != 0 || len(hidden.Hand) != 0 ||
+		len(hidden.HandCounts) != 4 {
+		t.Fatalf("the default Mahjong spectator view exposes hands: %+v", hidden)
+	}
+	viewer.command("spectator.view", `{"mode":"all"}`)
+	if roster := viewer.roomState(); roster.SpectatorView != "all" {
+		t.Fatalf("spectator could not switch to the all-hands view: %+v", roster)
+	}
+	revealed := decodeMahjongView(t, readGameState(t, viewer))
+	if len(revealed.Hands) != 4 {
+		t.Fatalf("all-hands view carries %d hands: %+v", len(revealed.Hands), revealed)
+	}
+	hands := make(map[string]engine.SeatID, 4)
+	for seat, count := range revealed.HandCounts {
+		hand := revealed.Hands[seat]
+		if len(hand) != count || count == 0 {
+			t.Fatalf("seat %s hand has %d tiles, handCounts says %d", seat, len(hand), count)
+		}
+		if other, dup := hands[string(mustMarshal(t, hand))]; dup {
+			t.Fatalf("seats %s and %s were dealt the same hand", other, seat)
+		}
+		hands[string(mustMarshal(t, hand))] = seat
+	}
+
+	// A human seat means the all-hands view is no longer allowed.
+	human, err := db.CreateGuest(t.Context(), "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := db.CreateGuest(t.Context(), "watcher")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := manager.Create(human.User, protocol.CreateRoomRequest{
+		GameID: "mahjong", Config: json.RawMessage(`{"variant":"sichuan","matchLength":"single"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	player := (testClient{t: t}).join(server.URL, other.ID, human.Token, player)
+	player.roomState()
+	guest := (testClient{t: t}).join(server.URL, other.ID, watcher.Token, spectator)
+	if roster := guest.roomState(); roster.SpectatorView != "hidden" {
+		t.Fatalf("a Mahjong spectator must default to hidden, got %+v", roster)
+	}
+	for i := 1; i < other.SeatCount; i++ {
+		player.send(protocol.WSEnvelope{
+			Type: "room.seat_config", Payload: fmt.Appendf(nil, `{"seatId":"s%d","type":"bot","botLevel":3}`, i),
+		})
+		player.roomState()
+	}
+	// Before the start both modes are checked too: hidden is always legal,
+	// while all-hands still needs a table without humans (the host sits in s0).
+	guest.command("spectator.view", `{"mode":"hidden"}`)
+	if roster := guest.roomState(); roster.SpectatorView != "hidden" || roster.Status != waiting {
+		t.Fatalf("pre-start hidden view: %+v", roster)
+	}
+	guest.command("spectator.view", `{"mode":"all"}`)
+	if frame := guest.read("error"); frame.Code != "forbidden" {
+		t.Fatalf("pre-start all-hands view with a human seat: %+v", frame)
+	}
+	player.send(protocol.WSEnvelope{Type: "room.start"})
+	// Every seat_config and spectator command broadcasts a room.state, so the
+	// player's queue still holds the waiting snapshots; read up to the start.
+	started := false
+	for range 10 {
+		if roster := player.roomState(); roster.Status == playing {
+			started = true
+			break
+		}
+	}
+	if !started {
+		t.Fatal("the mixed Mahjong room never started")
+	}
+	guest.command("spectator.view", `{"mode":"all"}`)
+	if frame := guest.read("error"); frame.Code != "forbidden" {
+		t.Fatalf("all-hands view with a human seat: %+v", frame)
+	}
+	playable := decodeMahjongView(t, readGameState(t, guest))
+	if len(playable.Hands) != 0 {
+		t.Fatalf("hidden view leaked hands in a mixed table: %+v", playable)
+	}
+	if _, ok := playable.HandCounts["s0"]; !ok || len(playable.HandCounts) != 4 {
+		t.Fatalf("hidden view lost the hand counts: %+v", playable)
+	}
+	_ = roomID
+}
+
+// mustMarshal is a test-only helper that fails the test instead of returning
+// an error for values the engine has already serialised.
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestMahjongRestartRestoresPausedSnapshot freezes an all-bot Sichuan match in
+// the middle of play, restarts the server on the same database, and requires
+// the restored room to broadcast a byte-identical private view before it plays
+// the match to the end. That covers snapshot fidelity across the multi-active
+// windows (swap three, choose void, claim) Mahjong uses.
+func TestMahjongRestartRestoresPausedSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mahjong-restore.db")
+	db, manager, server := newMahjongStack(t, path)
+	viewer, roomID, host := startAllBots(t, db, manager, server, protocol.CreateRoomRequest{
+		GameID: "mahjong", Config: json.RawMessage(`{"variant":"sichuan","matchLength":"east"}`),
+	}, "hidden")
+
+	var frozen protocol.GameState
+	frozenPhase := ""
+	for version := int64(1); version < 200; version++ {
+		view := decodeMahjongView(t, viewer.game(version))
+		// Let the hand get going before freezing so the snapshot carries melds,
+		// discards and claim windows rather than the initial deal.
+		if version < 20 && view.Phase != mahjong.PhaseClaim {
+			continue
+		}
+		viewer.command("room.pause", "")
+		if roster := viewer.roomState(); !roster.Paused || roster.Status != playing {
+			t.Fatalf("pause rejected: %+v", roster)
+		}
+		frozen = readGameState(t, viewer)
+		frozenPhase = decodeMahjongView(t, frozen).Phase
+		if frozen.Version < version {
+			t.Fatalf("paused state went backwards: read version %d, then %d", version, frozen.Version)
+		}
+		break
+	}
+	if frozen.Version == 0 {
+		t.Fatal("never managed to pause the match")
+	}
+	t.Logf("froze the match at version %d in phase %q", frozen.Version, frozenPhase)
+	_ = viewer.ws.CloseNow()
+	server.Close()
+	manager.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, _, server = newMahjongStack(t, path)
+	restored := (testClient{t: t}).join(server.URL, roomID, host.Token, spectator)
+	roster := restored.roomState()
+	if roster.Status != playing || !roster.Paused || roster.SpectatorView != "hidden" || roster.GameID != "mahjong" {
+		t.Fatalf("restored roster: %+v", roster)
+	}
+	game := readGameState(t, restored)
+	if game.Version != frozen.Version || string(game.View) != string(frozen.View) {
+		t.Fatalf("restored snapshot differs at version %d:\n%s\nwant\n%s", game.Version, game.View, frozen.View)
+	}
+
+	restored.command("room.resume", "")
+	if resumed := restored.roomState(); resumed.Paused {
+		t.Fatalf("resume did not take effect: %+v", resumed)
+	}
+	// Resume re-sends the frozen position before the bots continue.
+	if resumed := readGameState(t, restored); resumed.Version != frozen.Version {
+		t.Fatalf("resume broadcast version %d, want %d", resumed.Version, frozen.Version)
+	}
+	version := frozen.Version
+	for version < 2000 {
+		version++
+		game = restored.game(version)
+		if game.Result.Finished {
+			break
+		}
+	}
+	if !game.Result.Finished || len(game.Result.Winners) == 0 || game.Result.Reason != "mahjong_"+mahjong.VariantSichuan {
+		t.Fatalf("restored match result: %+v", game.Result)
+	}
+	t.Logf("restored match finished at version %d", version)
+	replay, err := db.LoadReplay(t.Context(), roomID)
+	if err != nil || replay.Match.Status != finished || replay.Match.Version != version ||
+		len(replay.Events) != int(version-1) {
+		t.Fatalf("restored match was not persisted: %+v (%v)", replay.Match, err)
+	}
+}
+
+// TestMahjongHintIsMultiPVForTheActiveSeatOnly checks that game.hint reaches a
+// Mahjong seat on turn as a three-line analysis and never leaks to the other
+// seats or a spectator.
+func TestMahjongHintIsMultiPVForTheActiveSeatOnly(t *testing.T) {
+	db, manager, server := newMahjongStack(t, filepath.Join(t.TempDir(), "mahjong-hints.db"))
+	guests := make([]store.GuestAuth, 5)
+	for i := range guests {
+		guest, err := db.CreateGuest(t.Context(), fmt.Sprintf("p%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		guests[i] = guest
+	}
+	created, err := manager.Create(guests[0].User, protocol.CreateRoomRequest{
+		GameID: "mahjong", Config: json.RawMessage(`{"variant":"riichi","matchLength":"single"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testClient{t: t}
+	players := make([]testClient, 4)
+	for i := range players {
+		players[i] = client.join(server.URL, created.ID, guests[i].Token, player)
+		players[i].roomState()
+	}
+	spectator := client.join(server.URL, created.ID, guests[4].Token, spectator)
+	spectator.roomState()
+	players[0].send(protocol.WSEnvelope{Type: "room.start"})
+	opening := players[0].game(1)
+	if !slices.Equal(opening.ActivePlayers, []engine.SeatID{"s0"}) {
+		t.Fatalf("dealer should be the only active seat: %+v", opening.ActivePlayers)
+	}
+	var hints mahjong.ActionHints
+	if err = json.Unmarshal(opening.LegalActions, &hints); err != nil || len(hints.CanDiscardIDs) == 0 {
+		t.Fatalf("dealer has no discard: %s (%v)", opening.LegalActions, err)
+	}
+
+	// Inactive seats and spectators may only ask for their own hint.
+	version := int64(1)
+	for _, peer := range []struct {
+		c    testClient
+		code string
+	}{{players[1], "not_your_turn"}, {players[2], "not_your_turn"}, {spectator, "forbidden"}} {
+		peer.c.send(protocol.WSEnvelope{Type: "game.hint", ExpectedVersion: &version})
+		if got := peer.c.read("error"); got.Code != peer.code {
+			t.Fatalf("peer hint request: got %s, want %s", got.Code, peer.code)
+		}
+	}
+
+	players[0].send(protocol.WSEnvelope{Type: "game.hint", ExpectedVersion: &version})
+	var hint protocol.GameHint
+	if err = json.Unmarshal(players[0].read("game.hint").Payload, &hint); err != nil {
+		t.Fatal(err)
+	}
+	if hint.Version != 1 || hint.Engine != "mahjong-ai" || len(hint.Lines) != 3 {
+		t.Fatalf("hint must be a three-line analysis of version 1: %+v", hint)
+	}
+	seen := make(map[string]bool, len(hint.Lines))
+	for _, line := range hint.Lines {
+		var act mahjong.Action
+		if err = json.Unmarshal(line.Action, &act); err != nil || act.Type == "" {
+			t.Fatalf("hint line %s: %v", line.Action, err)
+		}
+		if line.Label == "" || line.Reason == "" {
+			t.Fatalf("hint line lacks Chinese explanation: %+v", line)
+		}
+		if act.Type == "discard" && (act.Tile == nil || !slices.Contains(hints.CanDiscardIDs, *act.Tile)) {
+			t.Fatalf("hint suggests discarding %v, legal discards are %v", act.Tile, hints.CanDiscardIDs)
+		}
+		if seen[string(line.Action)] {
+			t.Fatalf("duplicate hint line %s", line.Action)
+		}
+		seen[string(line.Action)] = true
+	}
+
+	// The hint is a unicast: the spectator, whose queue is drained by the
+	// rejection above, never receives a game.hint frame for it. This read is
+	// the last use of that connection because a timed-out read closes it.
+	readCtx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	var frame protocol.WSEnvelope
+	if readErr := wsjson.Read(readCtx, spectator.ws, &frame); readErr == nil && frame.Type == "game.hint" {
+		t.Fatalf("the analysis of seat s0 was also sent to the spectator")
 	}
 }

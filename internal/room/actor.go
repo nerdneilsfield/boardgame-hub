@@ -294,6 +294,10 @@ func (r *room) defaultSpectatorView() string {
 		return "landlord"
 	case "texas_holdem":
 		return "hidden"
+	case "mahjong":
+		// A Mahjong spectator must never see the other three hands, so the
+		// four-way private view is the default until the table is all bots.
+		return "hidden"
 	}
 	return ""
 }
