@@ -360,11 +360,17 @@ body {
 }
 
 /* 牌面永远是清晰的白色实体牌，任何主题下都不被反色。
- * 用 [data-card-face] 而不是 ="true"，教学页的小牌用了 "rank"/"big-joker" 等取值。 */
+ * 用 [data-card-face] 而不是 ="true"，教学页的小牌用了 "rank"/"big-joker" 等取值。
+ * 注意：绝不能在此写 color !important，否则会把红桃/方片角标继承的 text-red-600 覆写成黑色。 */
 [data-card-face] {
   background-color: #ffffff !important;
-  color: #111827 !important;
   border-color: #e5e7eb !important;
+}
+
+/* 麻将牌面同样保持象牙白底，不覆盖花色与文字颜色。 */
+[data-tile-face] {
+  background-color: #fffdf7 !important;
+  border-color: #d6cdb8 !important;
 }
 
 /* 牌面里的点数/花色文字与象牙底渐变不能被上面的暗色主题覆盖，红黑两色都要留在白牌上。 */
@@ -392,6 +398,8 @@ body {
   background-color: rgba(255, 255, 255, 0.85);
 }
 
+:root[data-theme="dark"] [data-card-face].text-gray-900,
+:root[data-theme="dark"] [data-card-face].text-slate-900,
 :root[data-theme="dark"] [data-card-face] .text-gray-900,
 :root[data-theme="dark"] [data-card-face] .text-gray-800,
 :root[data-theme="dark"] [data-card-face] .text-gray-700,
@@ -400,6 +408,8 @@ body {
   color: #111827;
 }
 
+:root[data-theme="dark"] [data-card-face].text-red-600,
+:root[data-theme="dark"] [data-card-face].text-rose-600,
 :root[data-theme="dark"] [data-card-face] .text-red-600,
 :root[data-theme="dark"] [data-card-face] .text-rose-600 {
   color: #dc2626;

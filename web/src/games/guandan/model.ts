@@ -220,3 +220,91 @@ export function finishRankLabel(orderIndex: number | null): string | null {
 }
 
 export const TEAM_LABELS = ["红队", "蓝队"] as const
+
+/** 与 Go 侧 EvalPatternWithOptions 同步的轻量前端牌型识别，用于手牌选中时实时预览。 */
+export function evalGuandanPattern(cards: GuandanCard[], levelRank: number, wildcardEnabled: boolean): GuandanPattern | null {
+  const n = cards.length
+  if (n === 0 || n > 10 || levelRank < 2 || levelRank > 14) return null
+  const counts = new Array<number>(17).fill(0)
+  let wild = 0
+  let sameSuit = true
+  let suit = ""
+  for (const c of cards) {
+    if (c.rank < 2 || c.rank > 16) return null
+    if (wildcardEnabled && isWild(c, levelRank)) {
+      wild += 1
+      continue
+    }
+    counts[c.rank] = (counts[c.rank] ?? 0) + 1
+    if (!suit) suit = c.suit
+    sameSuit = sameSuit && c.suit === suit
+  }
+  if (wild > 2 || (counts[15] ?? 0) > 2 || (counts[16] ?? 0) > 2) return null
+
+  let best: GuandanPattern | null = null
+  const consider = (type: string, mainRank: number, bombTier: number) => {
+    if (!best || bombTier > (best.bombTier ?? 0) || (bombTier === (best.bombTier ?? 0) && mainRank > best.mainRank)) {
+      best = { type, mainRank, length: n, bombTier }
+    }
+  }
+  if (n === 4 && counts[15] === 2 && counts[16] === 2) {
+    return { type: "joker_bomb", mainRank: 0, length: 4, bombTier: 9 }
+  }
+  for (let rank = 2; rank <= 16; rank++) {
+    if (counts[rank] !== n - wild || (rank >= 15 && (wild > 0 || n > 2))) continue
+    const strength = rankStrength(rank, levelRank)
+    if (n === 1) consider("single", strength, 0)
+    else if (n === 2) consider("pair", strength, 0)
+    else if (n === 3) consider("triple", strength, 0)
+    else if (n === 4 || n === 5) consider("bomb", strength, n - 3)
+    else consider("bomb", strength, n - 2)
+  }
+
+  const sequenceHigh = (groups: number, copies: number): number => {
+    for (let high = 14; high >= groups; high--) {
+      let fixed = 0
+      for (let rank = high - groups + 1; rank <= high; rank++) {
+        const face = rank === 1 ? 14 : rank
+        if ((counts[face] ?? 0) > copies) {
+          fixed = -1
+          break
+        }
+        fixed += counts[face] ?? 0
+      }
+      if (fixed === n - wild) return high
+    }
+    return 0
+  }
+
+  if (n === 5) {
+    for (let triple = 2; triple <= 14; triple++) {
+      if ((counts[triple] ?? 0) > 3 || (counts[triple] ?? 0) + wild < 3) continue
+      for (let pair = 2; pair <= 14; pair++) {
+        if (pair !== triple && (counts[pair] ?? 0) <= 2 && (counts[triple] ?? 0) + (counts[pair] ?? 0) === n - wild) {
+          consider("full_house", rankStrength(triple, levelRank), 0)
+        }
+      }
+    }
+    const high = sequenceHigh(5, 1)
+    if (high !== 0) {
+      consider("straight", high, 0)
+      if (sameSuit) consider("straight_flush", high, 3)
+    }
+  } else if (n === 6) {
+    const tubeHigh = sequenceHigh(3, 2)
+    if (tubeHigh !== 0) consider("tube", tubeHigh, 0)
+    const plateHigh = sequenceHigh(2, 3)
+    if (plateHigh !== 0) consider("plate", plateHigh, 0)
+  }
+  return best
+}
+
+/** 对齐 Go 侧 CanBeat：prev 为空表示自由出牌。 */
+export function canBeatGuandanPattern(prev: GuandanPattern | null | undefined, next: GuandanPattern | null): boolean {
+  if (!next?.type) return false
+  if (!prev?.type) return true
+  const prevTier = prev.bombTier ?? 0
+  const nextTier = next.bombTier ?? 0
+  if (nextTier !== prevTier) return nextTier > prevTier
+  return next.type === prev.type && next.length === prev.length && next.mainRank > prev.mainRank
+}

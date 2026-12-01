@@ -8,6 +8,8 @@ import type { EngineHintPayload, SpectatorViewMode } from "../../net/types"
 import { EngineBadge } from "../chess/ChessBoard"
 import { botLevelLabel } from "../../utils/botLevels"
 import {
+  canBeatGuandanPattern,
+  evalGuandanPattern,
   finishRankLabel,
   isBombPattern,
   isRedSuit,
@@ -233,7 +235,7 @@ function CardFace({ card, levelRank, size, selected = false, onClick, dimmed = f
       {joker ? (
         <span className="absolute left-1 top-0.5">{jokerCorner("tl")}</span>
       ) : (
-        <span className={`absolute left-1 top-0.5 font-bold leading-none ${corner}`}>
+        <span className={`absolute left-1 top-0.5 font-bold leading-none ${corner} ${red ? "text-red-600" : "text-gray-900"}`}>
           <span className="block">{label}</span>
           <span className={`block ${cornerSuit}`}>{suit}</span>
         </span>
@@ -242,7 +244,7 @@ function CardFace({ card, levelRank, size, selected = false, onClick, dimmed = f
       {joker ? (
         <InvertedCorner>{jokerCorner("br")}</InvertedCorner>
       ) : (
-        <InvertedCorner className={`font-bold ${corner}`}>
+        <InvertedCorner className={`font-bold ${corner} ${red ? "text-red-600" : "text-gray-900"}`}>
           <span className="block">{label}</span>
           <span className={`block ${cornerSuit}`}>{suit}</span>
         </InvertedCorner>
@@ -551,6 +553,19 @@ export function GuandanTable({
   const canPlay = iAmActive && view.phase === "playing" && selected.length > 0
   const canPass = iAmActive && view.phase === "playing" && !!hints?.canPass
   const canConfirmTribute = iAmActive && (view.phase === "tribute" || view.phase === "return_tribute") && selected.length === 1
+  const selectedPreview = useMemo(() => {
+    if (!isPlayer || view.phase !== "playing" || selected.length === 0) return null
+    const picked = bottomHand.filter((c) => selected.includes(c.id))
+    if (picked.length === 0) return null
+    const pattern = evalGuandanPattern(picked, levelRank, wildcardEnabled)
+    if (!pattern) return { ok: false, text: "未构成合法牌型" }
+    const label = patternLabel(pattern)
+    if (!view.lastPlay) return { ok: true, text: `${label} · 可出` }
+    if (canBeatGuandanPattern(view.lastPlay.pattern, pattern)) {
+      return { ok: true, text: `${label} · 可压制 ${patternLabel(view.lastPlay.pattern)}` }
+    }
+    return { ok: false, text: `${label} · 打不过 ${patternLabel(view.lastPlay.pattern)}` }
+  }, [isPlayer, view.phase, view.lastPlay, selected, bottomHand, levelRank, wildcardEnabled])
 
   const finishRankOf = (seat: string) => finishRankLabel(view.finishOrder.indexOf(seat))
   const metaOf = (seat: string) => seatsMeta.find((m) => m.seatId === seat)
@@ -909,9 +924,21 @@ export function GuandanTable({
       {(isPlayer || !allFourRevealed) && (
       <div className="rounded-2xl border border-[#5c3d28]/40 bg-[#fbf7ef] p-3 shadow">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs text-gray-500">
-          <span>
-            {isPlayer ? "我的手牌" : `${TEAM_LABELS[teamOf(bottomSeat)]} ${numOf(bottomSeat)} 号手牌`}
-            <b className="ml-1 font-mono text-gray-700">{sorted.length}</b> 张{selected.length > 0 && <span> · 已选 {selected.length}</span>}
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span>
+              {isPlayer ? "我的手牌" : `${TEAM_LABELS[teamOf(bottomSeat)]} ${numOf(bottomSeat)} 号手牌`}
+              <b className="ml-1 font-mono text-gray-700">{sorted.length}</b> 张{selected.length > 0 && <span> · 已选 {selected.length}</span>}
+            </span>
+            {selectedPreview && (
+              <span
+                data-selection-preview="true"
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  selectedPreview.ok ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-700"
+                }`}
+              >
+                {selectedPreview.text}
+              </span>
+            )}
           </span>
           <span>{isPlayer ? (wildcardEnabled ? "点击选牌，再点取消；红桃级牌为“配”" : "点击选牌，再点取消") : "观战视角：仅展示当前队伍手牌"}</span>
         </div>

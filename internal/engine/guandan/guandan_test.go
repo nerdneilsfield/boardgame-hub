@@ -657,7 +657,8 @@ func TestConfiguredTributeAndWildcardRules(t *testing.T) {
 		if err := rules.Validate(s, "s0", play); err == nil {
 			t.Fatal("wildcard-disabled engine accepted a wild bomb")
 		}
-		s.Hands[0], s.Hands[3] = []int{cardID(0, "S", 4)}, []int{heartLevel, cardID(0, "S", 14)}
+		// 关闭逢人配时，红桃级牌不再被豁免：进贡端它是最大牌，还贡端无 ≤10 普通牌时它比小王更小可作为兜底还贡。
+		s.Hands[0], s.Hands[3] = []int{cardID(0, "J", smallJoker)}, []int{heartLevel, cardID(0, "S", 14)}
 		s.beginTribute([]int{0, 1, 2, 3})
 		next, _ := apply(t, s, "s3", action{Type: phaseTribute, Card: &heartLevel})
 		final, _ := apply(t, next, "s0", action{Type: phaseReturn, Card: &heartLevel})
@@ -815,4 +816,52 @@ func TestFallbackCompletesUpgradeMatchAfterSnapshot(t *testing.T) {
 		}
 	}
 	t.Fatal("upgrade match did not finish within 1500 fallback actions")
+}
+
+func TestStraightVsStraightFlushComparison(t *testing.T) {
+	// 杂花 Q♥ J♥ 10♠ 9♠ 8♠ 只能识别为普通顺子，压不过 5 张 4 炸弹；同花顺（含逢人配补同花）炸弹 3 级可压 5 炸、压不过 6 炸。
+	wild := card(0, "H", 2)
+	for _, tc := range []struct {
+		name  string
+		cards []Card
+		want  string
+	}{
+		{"mixed-suit Q-8 is plain straight", []Card{card(0, "H", 12), card(0, "H", 11), card(0, "S", 10), card(0, "S", 9), card(0, "S", 8)}, "straight"},
+		{"same-suit Q-8 is straight flush", []Card{card(0, "S", 12), card(0, "S", 11), card(0, "S", 10), card(0, "S", 9), card(0, "S", 8)}, "straight_flush"},
+		{"wild fills same-suit Q-8 straight flush", []Card{wild, card(0, "S", 11), card(0, "S", 10), card(0, "S", 9), card(0, "S", 8)}, "straight_flush"},
+	} {
+		got, ok := EvalPattern(tc.cards, 2)
+		if !ok || got.Type != tc.want {
+			t.Errorf("%s: got (%+v, %v), want %q", tc.name, got, ok, tc.want)
+		}
+	}
+
+	fiveBomb, _ := EvalPattern([]Card{card(0, "S", 4), card(0, "C", 4), card(0, "D", 4), card(1, "S", 4), card(1, "D", 4)}, 2)
+	mixedStraight, _ := EvalPattern([]Card{card(0, "H", 12), card(0, "H", 11), card(0, "S", 10), card(0, "S", 9), card(0, "S", 8)}, 2)
+	flush, _ := EvalPattern([]Card{card(0, "S", 12), card(0, "S", 11), card(0, "S", 10), card(0, "S", 9), card(0, "S", 8)}, 2)
+	sixBomb, _ := EvalPattern([]Card{card(0, "S", 3), card(0, "C", 3), card(0, "D", 3), card(0, "H", 3), card(1, "S", 3), card(1, "C", 3)}, 2)
+	if CanBeat(fiveBomb, mixedStraight) {
+		t.Fatal("plain straight must not beat 5-card bomb")
+	}
+	if !CanBeat(fiveBomb, flush) {
+		t.Fatal("straight flush must beat 5-card bomb")
+	}
+	if CanBeat(sixBomb, flush) {
+		t.Fatal("straight flush must not beat 6-card bomb")
+	}
+}
+
+func TestReturnTributeExcludesLevelCardsUnder10(t *testing.T) {
+	// 打 5 时黑桃 5 是级牌（牌力 15），在 returnMaxRank=10 规则下不能作为 ≤10 牌还贡。
+	hand := []int{cardID(0, "S", 5), cardID(0, "H", 5), cardID(0, "C", 8), cardID(0, "D", 13)}
+	got := bestExchangeCards(hand, 5, false, true, 10)
+	if !slices.Equal(got, []int{cardID(0, "C", 8)}) {
+		t.Fatalf("bestExchangeCards(level=5, max=10) = %v, want only club 8", got)
+	}
+	// 全手只有级牌、大牌和王时，按最小牌力兜底选非逢人配牌（这里是黑桃 K，牌力 13 < 级牌 15）。
+	onlyHigh := []int{cardID(0, "S", 5), cardID(0, "H", 5), cardID(0, "S", 13), cardID(0, "J", 16)}
+	fallback := bestExchangeCards(onlyHigh, 5, false, true, 10)
+	if !slices.Equal(fallback, []int{cardID(0, "S", 13)}) {
+		t.Fatalf("fallback return = %v, want spade K", fallback)
+	}
 }

@@ -51,7 +51,15 @@ func bestExchangeCards(hand []int, level int, giving, wildcardEnabled bool, retu
 	if !giving {
 		for _, id := range hand {
 			c := ParseCard(id)
-			if c.Rank <= returnMaxRank && (!wildcardEnabled || !wildcard(c, level)) {
+			if wildcardEnabled && wildcard(c, level) {
+				continue
+			}
+			// 标准还贡（≤10）不含任何级牌（级牌牌力 15 > 10）；放宽到 ≤A 时按自然点数放行非王牌。
+			allowed := c.Rank <= returnMaxRank
+			if returnMaxRank <= 10 {
+				allowed = rankStrength(c.Rank, level) <= returnMaxRank
+			}
+			if allowed {
 				candidates = append(candidates, id)
 			}
 		}
