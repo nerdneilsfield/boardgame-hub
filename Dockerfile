@@ -1,5 +1,5 @@
 # Stage 1: build the web frontend with Node.
-FROM node:22-alpine AS web
+FROM node:26-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -8,7 +8,7 @@ COPY web/src/ ./src/
 RUN npm run build
 
 # Stage 2: compile the Go server with the frontend embedded via go:embed.
-FROM golang:1.27.3-alpine AS build
+FROM golang:1.27.4-alpine AS build
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
