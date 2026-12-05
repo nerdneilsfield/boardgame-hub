@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
 import "./store/prefs"
+import { attachHiddenGamesSync, attachSecretHoldemListener } from "./store/hiddenGames"
 import { VersionFooter } from "./components/VersionFooter"
 import type { Role } from "./net/types"
 import { Lobby } from "./pages/Lobby"
@@ -29,6 +30,15 @@ function matchRoute(path: string) {
 }
 
 export function App() {
+  useEffect(() => {
+    const detachSync = attachHiddenGamesSync()
+    const detachSecret = attachSecretHoldemListener()
+    return () => {
+      detachSync()
+      detachSecret()
+    }
+  }, [])
+
   const path = usePathname()
   const route = matchRoute(path)
   const role: Role = new URLSearchParams(window.location.search).get("role") === "spectator" ? "spectator" : "player"

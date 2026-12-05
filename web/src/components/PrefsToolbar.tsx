@@ -209,7 +209,7 @@ export function PrefsToolbar({ gameId, surface = "light" }: { gameId?: GameId; s
   const showXiangqi = gameId === "xiangqi" || gameId === undefined
   // 同一套绒桌配色用于四款牌类游戏。
   const showTable = gameId === undefined || gameId === "guandan" || gameId === "doudizhu" || gameId === "texas_holdem" || gameId === "mahjong"
-  const tableTitle = gameId === undefined ? "牌桌配色（掼蛋 / 斗地主 / 德扑 / 麻将）" : "牌桌配色"
+  const tableTitle = "牌桌配色"
 
   return (
     <div className="flex items-center gap-1.5" ref={wrapRef}>

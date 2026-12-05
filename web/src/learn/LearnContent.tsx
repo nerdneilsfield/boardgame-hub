@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import type { GameId } from "../net/types"
 import { navigate } from "../pages/Lobby"
+import { isGameVisible, useHiddenGames } from "../store/hiddenGames"
 import { ChessGuide } from "./ChessGuide"
 import { DoudizhuGuide } from "./DoudizhuGuide"
 import { GuandanGuide } from "./GuandanGuide"
@@ -129,8 +130,18 @@ export function LearnContent({
   onSelectGame?: (id: GameId) => void
   compact?: boolean
 }) {
+  const holdemEnabled = useHiddenGames((s) => s.holdemEnabled)
+  // 直达德扑房间内打开规则抽屉时保留德扑标签，允许切去其它标签后再切回。
+  const allowHoldem = holdemEnabled || Boolean(compact && gameId === "texas_holdem")
+  const visibleGames = LEARN_GAMES.filter((g) => isGameVisible(g.id, allowHoldem))
+
   const [tab, setTab] = useState<GameId>(gameId)
   useEffect(() => setTab(gameId), [gameId])
+  const effectiveTab: GameId = isGameVisible(tab, allowHoldem) ? tab : "chess"
+  useEffect(() => {
+    if (tab !== effectiveTab) setTab(effectiveTab)
+  }, [tab, effectiveTab])
+
   const pick = (id: GameId) => {
     setTab(id)
     if (onSelectGame) onSelectGame(id)
@@ -140,15 +151,15 @@ export function LearnContent({
     <div className={compact ? "text-sm" : ""}>
       {onSelectGame && (
         <div className={`flex flex-wrap gap-1.5 ${compact ? "mb-3" : "mb-5"}`} role="tablist" aria-label="选择游戏">
-          {LEARN_GAMES.map((g) => (
+          {visibleGames.map((g) => (
             <button
               key={g.id}
               type="button"
               role="tab"
-              aria-selected={g.id === tab}
+              aria-selected={g.id === effectiveTab}
               onClick={() => pick(g.id)}
               className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ${
-                g.id === tab ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
+                g.id === effectiveTab ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
               }`}
             >
               {g.label}
@@ -157,12 +168,12 @@ export function LearnContent({
         </div>
       )}
 
-      {tab === "chess" && <ChessGuide compact={compact} />}
-      {tab === "xiangqi" && <XiangqiGuide compact={compact} />}
-      {tab === "guandan" && <GuandanGuide compact={compact} />}
-      {tab === "doudizhu" && <DoudizhuGuide compact={compact} />}
-      {tab === "texas_holdem" && <HoldemGuide compact={compact} />}
-      {tab === "mahjong" && <MahjongGuide compact={compact} />}
+      {effectiveTab === "chess" && <ChessGuide compact={compact} />}
+      {effectiveTab === "xiangqi" && <XiangqiGuide compact={compact} />}
+      {effectiveTab === "guandan" && <GuandanGuide compact={compact} />}
+      {effectiveTab === "doudizhu" && <DoudizhuGuide compact={compact} />}
+      {effectiveTab === "texas_holdem" && <HoldemGuide compact={compact} />}
+      {effectiveTab === "mahjong" && <MahjongGuide compact={compact} />}
 
       {!compact && (
         <div className="mt-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-200 bg-teal-50 p-4">

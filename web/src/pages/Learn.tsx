@@ -1,6 +1,7 @@
 import { LearnContent } from "../learn/LearnContent"
 import { PrefsToolbar } from "../components/PrefsToolbar"
 import type { GameId } from "../net/types"
+import { isGameVisible, useHiddenGames } from "../store/hiddenGames"
 import { navigate } from "./Lobby"
 
 const VALID: GameId[] = ["chess", "xiangqi", "guandan", "doudizhu", "texas_holdem", "mahjong"]
@@ -11,6 +12,12 @@ export function parseLearnGame(segment: string | undefined): GameId {
 }
 
 export function Learn({ gameId }: { gameId: GameId }) {
+  const holdemEnabled = useHiddenGames((s) => s.holdemEnabled)
+  const effectiveGameId: GameId = isGameVisible(gameId, holdemEnabled) ? gameId : "chess"
+  const subtitle = holdemEnabled
+    ? "Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克 / 麻将"
+    : "Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 麻将"
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-6">
       <header className="relative mb-6 rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
@@ -29,13 +36,13 @@ export function Learn({ gameId }: { gameId: GameId }) {
             </button>
             <div>
               <h1 className="text-2xl font-bold tracking-wide text-amber-50">规则与学习中心</h1>
-              <p className="text-xs text-amber-200/80">Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克 / 麻将</p>
+              <p className="text-xs text-amber-200/80">{subtitle}</p>
             </div>
           </div>
-          <PrefsToolbar gameId={gameId} surface="dark" />
+          <PrefsToolbar gameId={effectiveGameId} surface="dark" />
         </div>
       </header>
-      <LearnContent gameId={gameId} onSelectGame={(id) => navigate(`/learn/${id}`)} />
+      <LearnContent gameId={effectiveGameId} onSelectGame={(id) => navigate(`/learn/${id}`)} />
     </div>
   )
 }

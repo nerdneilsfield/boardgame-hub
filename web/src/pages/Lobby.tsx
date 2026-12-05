@@ -3,6 +3,7 @@ import { createRoom, deleteRoom, ensureGuest, listMatches, listRooms } from "../
 import { ApiError } from "../net/api"
 import type { DoudizhuConfig, GameId, GuandanConfig, HoldemConfig, MahjongConfig, MatchSummary, RoomSummary, TimeControl } from "../net/types"
 import { useSession } from "../store/session"
+import { isGameVisible, useHiddenGames } from "../store/hiddenGames"
 import { Button } from "../components/Button"
 import { PrefsToolbar } from "../components/PrefsToolbar"
 import { poeticRoomName, poeticRoomSubtitle, randomPoeticNickname } from "../utils/poeticNames"
@@ -633,6 +634,7 @@ export function Lobby() {
   const ready = useSession((s) => s.ready)
   const init = useSession((s) => s.init)
   const setNickname = useSession((s) => s.setNickname)
+  const holdemEnabled = useHiddenGames((s) => s.holdemEnabled)
   const [nickname, setNicknameInput] = useState(guest?.nickname ?? "")
   const [rooms, setRooms] = useState<RoomSummary[]>([])
   const [listError, setListError] = useState<string | null>(null)
@@ -710,12 +712,25 @@ export function Lobby() {
     return () => window.clearInterval(timer)
   }, [])
 
+  const visibleCards = GAME_CARDS.filter((c) => isGameVisible(c.id, holdemEnabled))
+  const effectiveGameId: GameId = isGameVisible(gameId, holdemEnabled) ? gameId : "chess"
+  const currentCard = visibleCards.find((c) => c.id === effectiveGameId) ?? visibleCards[0]!
+  const visibleRooms = rooms.filter((r) => isGameVisible(r.gameId, holdemEnabled))
+  const visibleMatches = matches.filter((m) => isGameVisible(m.gameId, holdemEnabled))
+
+  useEffect(() => {
+    if (gameId !== effectiveGameId) {
+      setGameId(effectiveGameId)
+      setCreateError(null)
+    }
+  }, [gameId, effectiveGameId])
+
   const buildRequest = () => {
-    if (gameId === "guandan") return { gameId, config: guandan, timeControl: null }
-    if (gameId === "doudizhu") return { gameId, config: doudizhu, timeControl: null }
-    if (gameId === "texas_holdem") return { gameId, config: holdem, timeControl: null }
-    if (gameId === "mahjong") return { gameId, config: mahjong, timeControl: null }
-    return { gameId, config: undefined, timeControl }
+    if (effectiveGameId === "guandan") return { gameId: effectiveGameId, config: guandan, timeControl: null }
+    if (effectiveGameId === "doudizhu") return { gameId: effectiveGameId, config: doudizhu, timeControl: null }
+    if (effectiveGameId === "texas_holdem") return { gameId: effectiveGameId, config: holdem, timeControl: null }
+    if (effectiveGameId === "mahjong") return { gameId: effectiveGameId, config: mahjong, timeControl: null }
+    return { gameId: effectiveGameId, config: undefined, timeControl }
   }
 
   const handleCreate = async () => {
@@ -749,8 +764,6 @@ export function Lobby() {
     const next = has ? guandan.mustPlayLevels.filter((v) => v !== level) : [...guandan.mustPlayLevels, level].sort((a, b) => a - b)
     setGuandan((prev) => patchSetup(prev, { mustPlayLevels: next }))
   }
-
-  const currentCard = GAME_CARDS.find((c) => c.id === gameId)!
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-6">
@@ -811,8 +824,8 @@ export function Lobby() {
       <section className="mb-8">
         <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {GAME_CARDS.map((card) => {
-            const selected = card.id === gameId
+          {visibleCards.map((card) => {
+            const selected = card.id === effectiveGameId
             return (
               <div
                 key={card.id}
@@ -863,12 +876,12 @@ export function Lobby() {
           <h2 className="text-lg font-semibold text-gray-900">
             创建房间 · <span className="text-amber-800">{currentCard.title}</span>
           </h2>
-          <button type="button" onClick={() => navigate(`/learn/${gameId}`)} className="text-sm text-blue-600 hover:text-blue-800 hover:underline">
-            查看《{GAME_LABELS[gameId]}》规则教程 →
+          <button type="button" onClick={() => navigate(`/learn/${effectiveGameId}`)} className="text-sm text-blue-600 hover:text-blue-800 hover:underline">
+            查看《{GAME_LABELS[effectiveGameId]}》规则教程 →
           </button>
         </div>
 
-        {gameId === "doudizhu" ? (
+        {effectiveGameId === "doudizhu" ? (
           <div className="space-y-5">
             <p className="max-w-3xl text-sm leading-6 text-gray-600">
               3 人局，每人 17 张 + 3 张底牌，随机首家叫分（1/2/3 分），叫分最高者当地主并收底牌；炸弹、王炸与春天均翻倍。
@@ -891,7 +904,7 @@ export function Lobby() {
               </div>
             </div>
           </div>
-        ) : gameId === "texas_holdem" ? (
+        ) : effectiveGameId === "texas_holdem" ? (
           <div className="space-y-5">
             <p className="max-w-3xl text-sm leading-6 text-gray-600">
               2–6 人任意入座开局（支持 2 人单挑或人机混排），自动处理主池与多级边池。
@@ -927,7 +940,7 @@ export function Lobby() {
               </Pill>
             </div>
           </div>
-        ) : gameId === "mahjong" ? (
+        ) : effectiveGameId === "mahjong" ? (
           <div className="space-y-6">
             <p className="max-w-3xl text-sm leading-6 text-gray-600">
               四人麻将，可选日本立直、四川血战到底、国标麻将三套规则；四个座位均可由好友或 AI 入座，支持观战与明牌回放。
@@ -1047,7 +1060,7 @@ export function Lobby() {
               </>
             )}
           </div>
-        ) : gameId === "guandan" ? (
+        ) : effectiveGameId === "guandan" ? (
           <div className="space-y-6">
             {/* 预设 */}
             <div>
@@ -1260,18 +1273,18 @@ export function Lobby() {
           <Button disabled={!guest || creating} onClick={() => void handleCreate()}>
             {creating ? "创建中…" : "创建并进入房间"}
           </Button>
-          {gameId === "guandan" && (
+          {effectiveGameId === "guandan" && (
             <span className="text-xs text-gray-500">
               {guandan.preset === "custom" ? "自定义" : PRESET_DEFS[guandan.preset].label} · {SHUFFLE_DEFS.find((s) => s.id === guandan.shuffleMode)?.label} · 起打 {rankName(guandan.startLevel)}
             </span>
           )}
-          {gameId === "doudizhu" && <span className="text-xs text-gray-500">3 人 · 17 张 + 3 底牌 · {DOUDIZHU_SHUFFLE_DEFS.find((s) => s.id === doudizhu.shuffleMode)?.label}</span>}
-          {gameId === "texas_holdem" && (
+          {effectiveGameId === "doudizhu" && <span className="text-xs text-gray-500">3 人 · 17 张 + 3 底牌 · {DOUDIZHU_SHUFFLE_DEFS.find((s) => s.id === doudizhu.shuffleMode)?.label}</span>}
+          {effectiveGameId === "texas_holdem" && (
             <span className="text-xs text-gray-500">
               2–6 人 · {holdem.startingStack.toLocaleString("en-US")} 筹码 · 盲注 {holdem.smallBlind}/{holdem.bigBlind} · {holdem.blindEscalation ? "每 6 手涨盲" : "不涨盲"}
             </span>
           )}
-          {gameId === "mahjong" && (
+          {effectiveGameId === "mahjong" && (
             <span className="text-xs text-gray-500">
               4 人 · {MAHJONG_PRESETS[mahjong.variant].label} · {MAHJONG_LENGTHS.find((l) => l.id === mahjong.matchLength)?.label}
             </span>
@@ -1288,11 +1301,11 @@ export function Lobby() {
           </Button>
         </div>
         {listError && <p className="mb-2 text-sm text-red-600">{listError}</p>}
-        {rooms.length === 0 ? (
+        {visibleRooms.length === 0 ? (
           <p className="text-sm text-gray-500">暂无房间，创建一个开始对局吧。</p>
         ) : (
           <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {rooms.map((room) => {
+            {visibleRooms.map((room) => {
               const full = room.humanCount + room.botCount >= room.seatCount
               return (
                 <li key={room.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
@@ -1356,11 +1369,11 @@ export function Lobby() {
           </Button>
         </div>
         {matchesError && <p className="mb-2 text-sm text-red-600">{matchesError}</p>}
-        {matches.length === 0 ? (
-          <p className="text-sm text-gray-500">暂无历史对局。</p>
+        {visibleMatches.length === 0 ? (
+          <p className="text-sm text-gray-500">暂无可显示的历史对局。</p>
         ) : (
           <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {matches.map((m) => {
+            {visibleMatches.map((m) => {
               const replayable = m.status !== "playing"
               return (
                 <li key={m.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm" data-match-id={m.id}>
