@@ -269,7 +269,7 @@ func TestDeleteRoomAuthorizesHostAndRemovesRoom(t *testing.T) {
 
 func TestGameRegistry(t *testing.T) {
 	registry := newGameRegistry()
-	for _, id := range []string{"chess", "xiangqi", "guandan", "doudizhu", "texas_holdem", "mahjong"} {
+	for _, id := range []string{"chess", "xiangqi", "gomoku", "reversi", "jungle", "guandan", "doudizhu", "texas_holdem", "mahjong"} {
 		if registry.Lookup(id) == nil {
 			t.Errorf("game %s is not registered", id)
 		}

@@ -27,6 +27,8 @@ import (
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/chess"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/doudizhu"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/duel"
+	"github.com/nerdneilsfield/boardgame-hub/internal/engine/gomoku"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/guandan"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/holdem"
 	"github.com/nerdneilsfield/boardgame-hub/internal/engine/mahjong"
@@ -74,6 +76,9 @@ func newServeCmd() *cobra.Command {
 func newGameRegistry() *engine.Registry {
 	var registry engine.Registry
 	registry.Register(chess.New())
+	registry.Register(gomoku.New())
+	registry.Register(duel.NewReversi())
+	registry.Register(duel.NewJungle())
 	registry.Register(guandan.New())
 	registry.Register(xiangqi.New())
 	registry.Register(doudizhu.New())
@@ -91,6 +96,9 @@ func runServe(ctx context.Context, logger *zap.Logger, opts serveOptions) error 
 
 	registry := newGameRegistry()
 	var bots bot.Registry
+	bots.Register("gomoku", bot.Gomoku{})
+	bots.Register(duel.Reversi, bot.Duel{})
+	bots.Register(duel.Jungle, bot.Duel{})
 	bots.Register("guandan", guandan_ai.New())
 	bots.Register("doudizhu", doudizhu_ai.New())
 	bots.Register("texas_holdem", holdem_ai.New())
