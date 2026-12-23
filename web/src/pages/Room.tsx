@@ -1,3 +1,4 @@
+import { RoomDates } from "../components/GameDates"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { playSound } from "../audio/sound"
 import { Button } from "../components/Button"
@@ -437,6 +438,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
           </Button>
           <PrefsToolbar gameId={room?.gameId ?? summaryGameId} />
         </div>
+        <div className="basis-full">{room && <RoomDates room={room} />}</div>
       </header>
 
       {lastError && (

@@ -20,10 +20,12 @@ import (
 )
 
 type roomControl struct {
-	RoomID      string          `json:"roomId,omitempty"`
-	HostID      string          `json:"hostId"`
-	TimeControl json.RawMessage `json:"timeControl"`
-	Paused      bool            `json:"paused"`
+	RoomCreatedAt int64           `json:"roomCreatedAt,omitempty"`
+	StartedAt     int64           `json:"startedAt,omitempty"`
+	RoomID        string          `json:"roomId,omitempty"`
+	HostID        string          `json:"hostId"`
+	TimeControl   json.RawMessage `json:"timeControl"`
+	Paused        bool            `json:"paused"`
 }
 
 // clockTick is how often the actor checks for idle timeouts. It only bounds
@@ -189,7 +191,7 @@ func (r *room) getSummary(ctx context.Context) (protocol.RoomSummary, bool) {
 func (r *room) summary() protocol.RoomSummary {
 	s := protocol.RoomSummary{
 		ID: r.id, GameID: r.rules.ID(), Status: r.status, HostID: r.control.HostID,
-		SeatCount: len(r.seats), SpectatorCount: len(r.spectators), CreatedAt: r.createdAt,
+		SeatCount: len(r.seats), SpectatorCount: len(r.spectators), CreatedAt: r.createdAt, StartedAt: r.control.StartedAt,
 	}
 	for _, seat := range r.seats {
 		if seat.Type == botSeat {
@@ -362,6 +364,7 @@ func (r *room) broadcastRoom() {
 	count := len(r.spectators)
 	r.eachClient(func(c *ClientConn) {
 		r.send(c, protocol.StateFrame{Type: "room.state", RoomID: r.id, Payload: protocol.RoomState{
+			CreatedAt: r.createdAt, StartedAt: r.control.StartedAt,
 			ID: r.id, MatchID: r.matchID, GameID: r.rules.ID(), Status: r.status, HostID: r.control.HostID,
 			Paused: r.control.Paused, MySeatID: c.seatID, MyRole: c.role, Seats: seats,
 			SpectatorCount: count, SpectatorView: r.effectiveSpectatorView(c),
@@ -668,6 +671,7 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 	}
 	control := r.control
 	control.RoomID, control.Paused = r.id, false
+	control.RoomCreatedAt, control.StartedAt = r.createdAt, time.Now().UnixMilli()
 	players, controlJSON, err := r.persistence(control)
 	if err != nil {
 		r.internalError(c, "", err)
@@ -675,14 +679,13 @@ func (r *room) start(ctx context.Context, c *ClientConn) {
 	}
 	txCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	matchID, matchCreatedAt := r.id, r.createdAt
+	matchID := r.id
 	if r.matchID != "" {
 		matchID += "-" + rand.Text()[:6]
-		matchCreatedAt = time.Now().UnixMilli()
 	}
 	if err = r.db.CreateMatch(txCtx, store.MatchRecord{
 		ID: matchID, GameID: r.rules.ID(), ConfigJSON: r.config, Seed: seed, PlayersJSON: players,
-		ControlJSON: controlJSON, ClockJSON: clockJSON, Version: 1, Status: playing, CreatedAt: matchCreatedAt,
+		ControlJSON: controlJSON, ClockJSON: clockJSON, Version: 1, Status: playing, CreatedAt: control.StartedAt,
 	}, snapshot); err != nil {
 		r.internalError(c, "", err)
 		return
@@ -729,6 +732,7 @@ func (r *room) rematch(ctx context.Context, c *ClientConn, payload json.RawMessa
 		return
 	}
 	r.status, r.control.Paused = waiting, false
+	r.control.StartedAt = 0
 	r.state, r.version, r.result, r.clock = nil, 0, nil, nil
 	r.event, r.lastActionID, r.idleSince = nil, "", time.Time{}
 	clear(r.seenAction)

@@ -900,7 +900,7 @@ func TestRematchKeepsReplaysAndRestoresUnderRoomID(t *testing.T) {
 			white.command("room.ready", `{"ready":true}`)
 			white.roomState()
 			white.command("room.start", "")
-			if roster := white.roomState(); roster.MatchID != created.ID || !roster.Seats[0].Ready {
+			if roster := white.roomState(); roster.CreatedAt != created.CreatedAt || roster.StartedAt < created.CreatedAt || roster.MatchID != created.ID || !roster.Seats[0].Ready {
 				t.Fatalf("first match: %+v", roster)
 			}
 			white.game(1)
@@ -950,7 +950,7 @@ func TestRematchKeepsReplaysAndRestoresUnderRoomID(t *testing.T) {
 
 			_, server = startServer()
 			white = client.join(server.URL, created.ID, host.Token, player)
-			if got := white.roomState(); got.ID != created.ID || got.MatchID != matchID || !got.Paused {
+			if got := white.roomState(); got.CreatedAt != created.CreatedAt || got.StartedAt != roster.StartedAt || got.ID != created.ID || got.MatchID != matchID || !got.Paused {
 				t.Fatalf("restored rematch: %+v", got)
 			}
 			if game := white.game(2); game.LastActionID != "first-move" {

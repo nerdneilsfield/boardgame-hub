@@ -255,7 +255,10 @@ func (m *Manager) restore(data store.ActiveMatchData) error {
 	if roomID == "" {
 		roomID = rec.ID
 	}
-	r := m.newRoom(roomID, rules, rec.CreatedAt)
+	if control.RoomCreatedAt == 0 {
+		control.RoomCreatedAt = rec.CreatedAt
+	}
+	r := m.newRoom(roomID, rules, control.RoomCreatedAt)
 	r.matchID, r.control = rec.ID, control
 	r.status, r.config, r.version = rec.Status, rec.ConfigJSON, data.SnapshotVersion
 	if err := json.Unmarshal(rec.PlayersJSON, &r.seats); err != nil {

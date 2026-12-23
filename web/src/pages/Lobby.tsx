@@ -1,3 +1,4 @@
+import { RoomDates, MatchDates } from "../components/GameDates"
 import { useEffect, useState, type ReactNode } from "react"
 import { createRoom, deleteRoom, ensureGuest, listMatches, listRooms } from "../net/api"
 import { ApiError } from "../net/api"
@@ -76,12 +77,6 @@ const PRESETS: { label: string; hint: string; value: TimeControl | null }[] = [
 function sameTimeControl(a: TimeControl | null, b: TimeControl | null): boolean {
   if (a === null || b === null) return a === b
   return a.initialMs === b.initialMs && a.incrementMs === b.incrementMs
-}
-
-function formatTime(createdAt: number | undefined): string {
-  if (!createdAt) return ""
-  const d = new Date(createdAt)
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
 }
 
 /** 对局 ID → 亭名所用的基础房间号：`R-xxxx-M1` 与 `R-xxxx-M2` 归入同一座亭。 */
@@ -1337,8 +1332,8 @@ export function Lobby() {
                       <span>人类 {room.humanCount}</span>
                       <span>· Bot {room.botCount}</span>
                       <span>· 观战 {room.spectatorCount}</span>
-                      <span>· {formatTime(room.createdAt)}</span>
                     </div>
+                    <RoomDates room={room} />
                   </div>
                   <Button size="sm" disabled={room.status !== "waiting" || full} onClick={() => navigate(`/rooms/${room.id}?role=player`)}>
                     加入对局
@@ -1397,8 +1392,8 @@ export function Lobby() {
                     <div className="mt-1.5 text-xs text-gray-500">
                       第 {m.version} 手
                       {gameOverReason(m.result?.reason, m.gameId) && <span> · {gameOverReason(m.result?.reason, m.gameId)}</span>}
-                      {m.createdAt && <span> · {formatTime(m.createdAt)}</span>}
                     </div>
+                    <MatchDates match={m} />
                   </div>
                   <Button size="sm" variant="secondary" disabled={!replayable} onClick={() => navigate(`/replay/${m.id}`)}>
                     回放

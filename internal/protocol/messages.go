@@ -74,6 +74,7 @@ type RoomSummary struct {
 	BotCount       int    `json:"botCount"`
 	SpectatorCount int    `json:"spectatorCount"`
 	CreatedAt      int64  `json:"createdAt"`
+	StartedAt      int64  `json:"startedAt,omitempty"`
 }
 
 // Seat describes public seat assignment and presence.
@@ -90,6 +91,8 @@ type Seat struct {
 
 // RoomState is the room roster projected for the connected client.
 type RoomState struct {
+	CreatedAt      int64         `json:"createdAt"`
+	StartedAt      int64         `json:"startedAt,omitempty"`
 	ID             string        `json:"id"`
 	MatchID        string        `json:"matchId,omitempty"`
 	GameID         string        `json:"gameId"`

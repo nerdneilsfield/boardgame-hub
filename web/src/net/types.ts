@@ -15,6 +15,7 @@ export interface RoomSummary {
   spectatorCount: number
   /** Unix 毫秒时间戳（后端 int64）。 */
   createdAt: number
+  startedAt?: number
 }
 
 export interface TimeControl {
@@ -99,6 +100,8 @@ export interface Seat {
 export type SpectatorViewMode = "team0" | "team1" | "landlord" | "peasants" | "hidden" | "all"
 
 export interface RoomStatePayload {
+  createdAt: number
+  startedAt?: number
   id: string
   gameId: GameId
   status: RoomStatus

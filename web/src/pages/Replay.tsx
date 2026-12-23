@@ -1,3 +1,4 @@
+import { MatchDates } from "../components/GameDates"
 import { useEffect, useState } from "react"
 import { Button } from "../components/Button"
 import { GameStage } from "../components/GameStage"
@@ -258,6 +259,7 @@ export function Replay({ matchId }: ReplayProps) {
         <span className="text-sm text-gray-500">
           第 {total === 0 ? 0 : index + 1} / {total} 手
         </span>
+        <div className="basis-full"><MatchDates match={match} /></div>
       </header>
 
       {finalResult && (
