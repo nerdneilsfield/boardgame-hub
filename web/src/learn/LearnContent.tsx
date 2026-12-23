@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from "react"
 import type { GameId } from "../net/types"
 import { navigate } from "../pages/Lobby"
 import { isGameVisible, useHiddenGames } from "../store/hiddenGames"
+import { DuelGuide } from "./DuelGuide"
+import { GomokuGuide } from "./GomokuGuide"
 import { ChessGuide } from "./ChessGuide"
 import { DoudizhuGuide } from "./DoudizhuGuide"
 import { GuandanGuide } from "./GuandanGuide"
@@ -12,6 +14,9 @@ import { XiangqiGuide } from "./XiangqiGuide"
 export const LEARN_GAMES: { id: GameId; label: string }[] = [
   { id: "chess", label: "国际象棋" },
   { id: "xiangqi", label: "中国象棋" },
+  { id: "gomoku", label: "五子棋" },
+  { id: "reversi", label: "黑白棋" },
+  { id: "jungle", label: "斗兽棋" },
   { id: "guandan", label: "掼蛋" },
   { id: "doudizhu", label: "斗地主" },
   { id: "texas_holdem", label: "德州扑克" },
@@ -170,6 +175,8 @@ export function LearnContent({
 
       {effectiveTab === "chess" && <ChessGuide compact={compact} />}
       {effectiveTab === "xiangqi" && <XiangqiGuide compact={compact} />}
+      {effectiveTab === "gomoku" && <GomokuGuide />}
+      {(effectiveTab === "reversi" || effectiveTab === "jungle") && <DuelGuide key={effectiveTab} kind={effectiveTab} />}
       {effectiveTab === "guandan" && <GuandanGuide compact={compact} />}
       {effectiveTab === "doudizhu" && <DoudizhuGuide compact={compact} />}
       {effectiveTab === "texas_holdem" && <HoldemGuide compact={compact} />}

@@ -1,3 +1,5 @@
+import { square } from "../games/duel/DuelBoard"
+import { gomokuCoord } from "../games/gomoku/GomokuBoard"
 import { MatchDates } from "../components/GameDates"
 import { useEffect, useState } from "react"
 import { Button } from "../components/Button"
@@ -58,6 +60,11 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
       cards?: unknown[]
       fromSeat?: string
       toSeat?: string
+      from?: number
+      to?: number
+      flips?: number[]
+      captured?: number
+      point?: number
       uci?: string
       score?: number
       action?: string
@@ -122,6 +129,11 @@ export function describeFrame(frame: ReplayFrame, seatNames: Record<string, stri
       case "timeout":
         return `${who}超时`
     }
+    if (typeof e.to === "number" && typeof e.from === "number") {
+      if (e.flips) return `${who}落子 ${square(e.to, 8)} · 翻转 ${e.flips.length} 子`
+      if (e.from >= 0) return `${who}${square(e.from, 7)} → ${square(e.to, 7)}${e.captured ? " · 吃子" : ""}`
+    }
+    if (typeof e.point === "number") return `${who}落子 ${gomokuCoord(e.point)}`
     if (e.uci) return `${who}走子 ${e.uci}`
   }
   const action = frame.action

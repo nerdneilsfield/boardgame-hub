@@ -615,6 +615,8 @@ export function HoldemTable({
                         {formatChips(raiseTo)}
                       </b>
                     </div>
+                    <div className="raise-stepper">
+                      <button aria-label="加注金额减一" disabled={raiseTo <= minTo} onClick={() => setRaiseTo(clampRaise(raiseTo - 1))}>−</button>
                     <input
                       type="range"
                       min={minTo}
@@ -626,6 +628,9 @@ export function HoldemTable({
                       onChange={(event) => setRaiseTo(clampRaise(Number(event.target.value)))}
                       className="mt-1 w-full accent-amber-600"
                     />
+                      <button aria-label="加注金额加一" disabled={raiseTo >= maxTo} onClick={() => setRaiseTo(clampRaise(raiseTo + 1))}>+</button>
+                    </div>
+                    <div className="flex justify-between text-xs tabular-nums"><span>最低 {formatChips(minTo)}</span><span>最高 {formatChips(maxTo)}</span></div>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {QUICK_SIZES.map((size) => {
                         const target = sizedRaise(size.fraction)

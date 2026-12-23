@@ -1,0 +1,45 @@
+.duel { max-width: min(620px, 80vh); margin: auto; --signal:#64f4d9; --other:#ff638f; }
+.duel.jungle { max-width: min(510px, 61vh); }
+.duel-score, .duel-info { display:flex; align-items:center; justify-content:space-between; gap:.6rem; font-size:.875rem; flex-wrap:wrap; }
+.duel-score { margin-bottom:.6rem; }
+.duel-score b { font: bold 1.3rem ui-monospace, monospace; }
+.duel-info { margin-top:.6rem; }
+.duel-info strong { color:var(--accent); }
+.duel-meter { flex:1; height:6px; background:#eefaff; outline:1px solid #65828f; transform:skew(-24deg); }
+.duel-meter div { background:#0b101f; height:100%; transition: width .42s ease; }
+.jungle .duel-meter { background:#27cbfa; }
+.jungle .duel-meter div { background:var(--other); }
+.duel-grid { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); padding:1.5%; background:#083836; border:1px solid #459a8d; box-shadow:0 8px 35px #00142244,inset 0 0 0 4px #051f29; border-radius:10px; }
+.jungle .duel-grid { grid-template-columns:repeat(7,minmax(0,1fr)); background:#0a1828; }
+.duel-grid button { position:relative; aspect-ratio:1; box-shadow:inset 0 0 0 .55px #7edaca66; background:#095046; perspective:450px; touch-action: manipulation; }
+.jungle button { background:#132a39; }
+.jungle [data-land="河"] { background:repeating-linear-gradient(-45deg,#0e526d 0 7px,#17607d 7px 9px); }
+.jungle [data-land="陷"] { background:#584127; color:#ffdf86; }
+.jungle [data-land="穴"] { background:#223e68; color:#a8f6ff; }
+.jungle [data-land="穴"]:nth-child(60) { background:#6b2840; color:#ffd4e4; }
+.duel-land { position:absolute; inset:0; display:grid; place-items:center; font-weight:bold; font-size:clamp(.75rem,3vw,1.4rem); }
+.duel-grid button[aria-disabled=false] { cursor:pointer; }
+.duel-grid button[data-last=true] { background-color:#287b72; box-shadow:inset 0 0 0 2px #8ef6df; }
+.duel-grid button[data-target=true]::after { content:""; position:absolute; inset:38%; background:var(--signal); box-shadow:0 0 10px var(--signal); border-radius:50%; }
+.duel-grid button[data-target=true]:has(.duel-token)::after { inset:4%; background:none; border:2px dashed #ff8a64; }
+.duel-grid button:is([data-selected=true],[data-hint=true],:focus-visible) { outline:2px solid #ffdf61; outline-offset:-3px; z-index:2; }
+.duel-grid button[aria-disabled=false]:hover { background-color:#21665f; }
+.duel-token { position:absolute; inset:0; transform-style:preserve-3d; pointer-events:none; }
+.duel-token[data-team="1"] { --front:#080d17; --shine:#41495b; --back:#f4fbff; --team:#ff749b; }
+.duel-token[data-team="-1"] { --front:#f4fbff; --shine:white; --back:#080d17; --team:#75e2ff; }
+.duel-face,.duel-back { position:absolute; inset:9%; border-radius:50%; background:radial-gradient(circle at 34% 22%,var(--shine),var(--front) 57%); box-shadow:inset 0 -3px 2px #02061742,0 3px 4px #00111e70; backface-visibility:hidden; }
+.duel-back { transform:rotateY(180deg); background:var(--back); }
+.jungle .duel-face { display:grid; place-items:center; background:#081424; border:2px solid var(--team); color:var(--team); font-weight:800; font-size:clamp(1rem,4vw,1.65rem); box-shadow:inset 0 0 10px color-mix(in srgb,var(--team) 30%,transparent); }
+.jungle small { position:absolute; right:-10%; bottom:-5%; background:var(--team); color:#071421; font: bold clamp(.6rem,1.8vw,.8rem) monospace; padding:0 3px; border-radius:3px; }
+.duel-hit { position:absolute; inset:10%; border:3px solid #ff7198; opacity:0; pointer-events:none; border-radius:50%; }
+@keyframes disc-flip { from {transform:rotateY(180deg)} 50% {transform:translateY(-14%) rotateY(90deg) scale(1.1)} to {transform:rotateY(0)} }
+@keyframes disc-drop { from {transform:scale(1.35);opacity:0} 70% {transform:scale(.92)} }
+@keyframes beast-leap { from {transform:translate(var(--dx),var(--dy))} 50% {transform:translate(calc(var(--dx) * .5),calc(var(--dy) * .5 - 24%)) scale(1.18);filter:drop-shadow(0 8px 7px #00ecff88)} to {transform:none} }
+@keyframes hit-ring { 0% {opacity:1;transform:scale(.7)} 100% {opacity:0;transform:scale(1.6)} }
+@media (prefers-reduced-motion:no-preference) {
+  .duel-token.flip { animation:disc-flip .32s ease-in-out both; }
+  .reversi .arrive { animation:disc-drop .21s ease-out; }
+  .jungle button[data-last=true] { z-index:3; }
+  .jungle .arrive { animation:beast-leap .36s ease-in-out; }
+  .duel-hit { animation:hit-ring .32s .29s ease-out; }
+}

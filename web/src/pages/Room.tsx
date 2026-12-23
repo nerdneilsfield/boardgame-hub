@@ -9,6 +9,8 @@ import type { ChessView } from "../games/chess/ChessBoard"
 import type { DoudizhuView } from "../games/doudizhu/model"
 import type { HoldemView } from "../games/holdem/model"
 import { PHASE_LABELS as MAHJONG_PHASE_LABELS, WIND_LABELS, type MahjongView } from "../games/mahjong/model"
+import type { DuelView } from "../games/duel/DuelBoard"
+import type { GomokuView } from "../games/gomoku/GomokuBoard"
 import type { XiangqiView } from "../games/xiangqi/XiangqiBoard"
 import { LearnContent } from "../learn/LearnContent"
 import { deleteRoom, getRoom } from "../net/api"
@@ -190,6 +192,15 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
       const v = game.view as ChessView
       return { sideLabel: (seat: string) => (seat === v.whiteSeat ? "白方" : "黑方"), turnSeat: v.turn, moves: v.moves?.length ?? 0, seats: [v.whiteSeat, v.blackSeat] }
     }
+    if (gameId === "reversi" || gameId === "jungle") {
+      const { side, seats, ply } = game.view as DuelView
+      const colors = gameId === "jungle" ? ["红方", "蓝方"] : ["黑方", "白方"]
+      return { seats, moves: ply, turnSeat: seats[side === 1 ? 0 : 1], sideLabel: (id: string) => colors[id === seats[0] ? 0 : 1] }
+    }
+    if (gameId === "gomoku") {
+      const { seats, moves } = game.view as GomokuView
+      return { sideLabel: (seat: string) => seat === seats[0] ? "黑方" : "白方", turnSeat: seats[moves.length % 2], moves: moves.length, seats }
+    }
     if (gameId === "xiangqi") {
       const v = game.view as XiangqiView
       return { sideLabel: (seat: string) => (seat === v.redSeat ? "红方" : "黑方"), turnSeat: v.turn, moves: v.moves?.length ?? 0, seats: [v.redSeat, v.blackSeat] }
@@ -260,6 +271,11 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
         if (v.inCheck) playSound("chess_check")
         else if (pieceCount < prev.boardPieces) playSound("chess_capture")
         else playSound("chess_move")
+      } else if (room.gameId === "jungle" || room.gameId === "reversi") {
+        const last = (game.view as DuelView).last
+        playSound(last?.captured || last?.flips?.length ? "chess_capture" : "chess_move")
+      } else if (room.gameId === "gomoku") {
+        playSound("xiangqi_move")
       } else if (room.gameId === "xiangqi") {
         const v = game.view as XiangqiView
         if (v.inCheck) playSound("xiangqi_check")
@@ -483,7 +499,7 @@ export function Room({ roomId, role }: { roomId: string; role: Role }) {
               <div className="pointer-events-none absolute -right-6 -top-6 text-7xl opacity-20 select-none" aria-hidden>
                 {mySeatId && game.result.winners.includes(mySeatId) ? "🏆" : game.result.winners.length === 0 ? "🤝" : "🏅"}
               </div>
-              <div className="relative flex flex-wrap items-center justify-between gap-3">
+              <div className="match-result relative flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 text-xl font-bold tracking-wide drop-shadow">
                     {mySeatId && game.result.winners.includes(mySeatId) && <span aria-hidden>🏆</span>}
@@ -712,6 +728,8 @@ function canStart(room: { seats: Seat[]; minPlayers?: number }, myUserId: string
 
 function seatLabel(gameId: string, index: number): string {
   if (gameId === "chess") return index === 0 ? "白方" : "黑方"
+  if (gameId === "jungle") return index === 0 ? "红方" : "蓝方"
+  if (gameId === "gomoku" || gameId === "reversi") return index === 0 ? "黑方" : "白方"
   if (gameId === "xiangqi") return index === 0 ? "红方" : "黑方"
   if (gameId === "guandan") return index % 2 === 0 ? `红队 ${index + 1} 号` : `蓝队 ${index + 1} 号`
   if (gameId === "doudizhu") return `${index + 1} 号位`

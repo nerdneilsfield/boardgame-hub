@@ -4,7 +4,7 @@ import type { GameId } from "../net/types"
 import { isGameVisible, useHiddenGames } from "../store/hiddenGames"
 import { navigate } from "./Lobby"
 
-const VALID: GameId[] = ["chess", "xiangqi", "guandan", "doudizhu", "texas_holdem", "mahjong"]
+const VALID: GameId[] = ["chess", "xiangqi", "gomoku", "reversi", "jungle", "guandan", "doudizhu", "texas_holdem", "mahjong"]
 
 /** 从 /learn 或 /learn/:gameId 解析当前游戏，非法值回落到 chess。 */
 export function parseLearnGame(segment: string | undefined): GameId {
@@ -15,8 +15,8 @@ export function Learn({ gameId }: { gameId: GameId }) {
   const holdemEnabled = useHiddenGames((s) => s.holdemEnabled)
   const effectiveGameId: GameId = isGameVisible(gameId, holdemEnabled) ? gameId : "chess"
   const subtitle = holdemEnabled
-    ? "Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 德州扑克 / 麻将"
-    : "Interactive Guides · 国际象棋 / 中国象棋 / 掼蛋 / 斗地主 / 麻将"
+    ? "Interactive Guides · 国际象棋 / 中国象棋 / 五子棋 / 黑白棋 / 斗兽棋 / 掼蛋 / 斗地主 / 德州扑克 / 麻将"
+    : "Interactive Guides · 国际象棋 / 中国象棋 / 五子棋 / 黑白棋 / 斗兽棋 / 掼蛋 / 斗地主 / 麻将"
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-6">

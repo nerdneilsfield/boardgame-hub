@@ -27,6 +27,7 @@ interface ButtonProps {
 export function Button({ variant = "primary", size = "md", type = "button", disabled, onClick, children }: ButtonProps) {
   return (
     <button
+      data-variant={variant}
       type={type}
       disabled={disabled}
       onClick={onClick}

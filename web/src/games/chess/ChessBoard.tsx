@@ -1,3 +1,4 @@
+import { BoardTools } from "../PlayTools"
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { analyzeChessTactics } from "../../assist/chessTactics"
 import { useAssist } from "../../store/assist"
@@ -95,7 +96,8 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit, en
   const themeKey = usePrefs((s) => s.chessBoardTheme)
   const theme = CHESS_THEMES[themeKey] ?? CHESS_THEMES.wood
   const assistEnabled = useAssist((s) => s.enabled)
-  const flipped = mySeatId === view.blackSeat
+  const [rotated, rotate] = useState(false)
+  const flipped = (mySeatId === view.blackSeat) !== rotated
   const myColor: PieceColor = mySeatId === view.blackSeat ? "b" : "w"
   const turnColor: PieceColor = view.turn === view.blackSeat ? "b" : "w"
   const legal: string[] = Array.isArray(legalActions) ? legalActions : []
@@ -283,6 +285,15 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit, en
   }
 
   return (
+    <div className="board-frame" onKeyDown={event => {
+      if (event.key === "Escape") {
+        setSelected(null)
+        setPendingPromo(null)
+      }
+    }}>
+      <BoardTools selected={selected ? squareName(selected.file, selected.rank) : ""}
+        targets={targetSet.size} last={view.lastMove} canMove={canMove} rotated={rotated}
+        flip={() => rotate(!rotated)} clear={() => setSelected(null)} />
     <div className="relative mx-auto w-full max-w-[min(78vh,780px)] rounded-xl p-2 shadow-lg ring-1 ring-black/30 sm:p-3" style={{ background: theme.frame }}>
       {/* 黄铜细线内框 */}
       <div className="pointer-events-none absolute inset-1.5 z-10 rounded-lg border border-amber-300/50 sm:inset-2" aria-hidden />
@@ -602,6 +613,7 @@ export function ChessBoard({ view, legalActions, mySeatId, canMove, onSubmit, en
           </div>
         </div>
       )}
+    </div>
     </div>
   )
 }

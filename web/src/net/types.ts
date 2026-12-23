@@ -1,6 +1,6 @@
 // 前后端共享契约（与 internal/protocol/messages.go 对齐）。
 
-export type GameId = "chess" | "xiangqi" | "guandan" | "doudizhu" | "texas_holdem" | "mahjong"
+export type GameId = "chess" | "gomoku" | "reversi" | "jungle" | "xiangqi" | "guandan" | "doudizhu" | "texas_holdem" | "mahjong"
 
 export type RoomStatus = "waiting" | "playing" | "finished" | "aborted"
 

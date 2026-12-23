@@ -6,7 +6,7 @@ body,
   height: 100%;
 }
 
-/* 主题令牌：页面背景与文字由 <html data-theme> 驱动，默认走 warm。 */
+/* 主题令牌：页面背景与文字由 <html data-theme> 驱动，由外观偏好初始化。 */
 :root {
   --page-bg: #f8f5ef;
   --page-fg: #1e293b;
@@ -25,7 +25,7 @@ body,
   --accent: #0f766e;
 }
 
-:root[data-theme="dark"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) {
   --page-bg: #0f172a;
   --page-fg: #e2e8f0;
   --accent: #38bdf8;
@@ -53,273 +53,273 @@ body {
 }
 
 /* 暗夜主题：统一反色常见浅色面板与边框，保证对比度。 */
-:root[data-theme="dark"] body {
+:root:is([data-theme="dark"], [data-theme="cyber"]) body {
   background-image: radial-gradient(ellipse at 25% 0%, rgba(56, 189, 248, 0.09) 0%, rgba(15, 23, 42, 0) 55%),
     radial-gradient(ellipse at 90% 95%, rgba(59, 130, 246, 0.08) 0%, rgba(15, 23, 42, 0) 60%);
   background-attachment: fixed;
 }
 
-:root[data-theme="dark"] .bg-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white {
   background-color: #1e293b;
 }
 
-:root[data-theme="dark"] .bg-gray-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-gray-50 {
   background-color: #172033;
 }
 
-:root[data-theme="dark"] .bg-gray-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-gray-100 {
   background-color: #22304a;
 }
 
-:root[data-theme="dark"] .border-gray-200 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .border-gray-200 {
   border-color: #334155;
 }
 
-:root[data-theme="dark"] .border-gray-300 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .border-gray-300 {
   border-color: #475569;
 }
 
-:root[data-theme="dark"] .text-gray-900 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-gray-900 {
   color: #f1f5f9;
 }
 
-:root[data-theme="dark"] .text-gray-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-gray-700 {
   color: #cbd5e1;
 }
 
-:root[data-theme="dark"] .text-gray-600 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-gray-600 {
   color: #b3c2d4;
 }
 
-:root[data-theme="dark"] .text-gray-500 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-gray-500 {
   color: #94a3b8;
 }
 
-:root[data-theme="dark"] input:not([type="checkbox"]):not([type="range"]),
-:root[data-theme="dark"] select,
-:root[data-theme="dark"] textarea {
+:root:is([data-theme="dark"], [data-theme="cyber"]) input:not([type="checkbox"]):not([type="range"]),
+:root:is([data-theme="dark"], [data-theme="cyber"]) select,
+:root:is([data-theme="dark"], [data-theme="cyber"]) textarea {
   background-color: #172033;
   color: #e2e8f0;
   border-color: #334155;
 }
 
-:root[data-theme="dark"] input::placeholder,
-:root[data-theme="dark"] textarea::placeholder {
+:root:is([data-theme="dark"], [data-theme="cyber"]) input::placeholder,
+:root:is([data-theme="dark"], [data-theme="cyber"]) textarea::placeholder {
   color: #64748b;
 }
 
 /* 深灰/暖石/石板文字：浅色主题下接近纯黑，暗色主题必须抬到浅色才读得清。 */
-:root[data-theme="dark"] .text-gray-800 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-gray-800 {
   color: #e2e8f0;
 }
 
-:root[data-theme="dark"] .text-stone-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-stone-700 {
   color: #d6d3d1;
 }
 
-:root[data-theme="dark"] .text-stone-600 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-stone-600 {
   color: #cbd5e1;
 }
 
-:root[data-theme="dark"] .text-slate-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-slate-700 {
   color: #cbd5e1;
 }
 
 /* 琥珀色标签在深色面上用暖金，既守住“琥珀=强调”的语义又足够亮。 */
-:root[data-theme="dark"] .text-amber-900 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-amber-900 {
   color: #fde68a;
 }
 
-:root[data-theme="dark"] .text-amber-800 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-amber-800 {
   color: #fcd34d;
 }
 
 /* 半透明白底（次级按钮、页脚、席位药丸、辅助提示）改深石板半透明。 */
-:root[data-theme="dark"] .bg-white\/90,
-:root[data-theme="dark"] .bg-white\/85,
-:root[data-theme="dark"] .bg-white\/80,
-:root[data-theme="dark"] .bg-white\/75,
-:root[data-theme="dark"] .bg-white\/60 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white\/90,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white\/85,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white\/80,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white\/75,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-white\/60 {
   background-color: rgba(30, 41, 59, 0.92);
   color: #e2e8f0;
 }
 
 /* 淡彩底色：不改颜色就只剩刺眼的粉彩，改成同色系深色调 + 高对比文字。 */
-:root[data-theme="dark"] .bg-amber-50,
-:root[data-theme="dark"] .bg-amber-50\/95,
-:root[data-theme="dark"] .bg-amber-50\/80,
-:root[data-theme="dark"] .bg-amber-50\/70,
-:root[data-theme="dark"] .bg-amber-50\/60,
-:root[data-theme="dark"] .bg-amber-50\/50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50\/95,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50\/80,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50\/70,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50\/60,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-50\/50 {
   background-color: rgba(180, 83, 9, 0.22);
   color: #fde68a;
 }
 
-:root[data-theme="dark"] .bg-amber-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-amber-100 {
   background-color: rgba(180, 83, 9, 0.32);
   color: #fef3c7;
 }
 
-:root[data-theme="dark"] .bg-blue-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-blue-50 {
   background-color: rgba(59, 130, 246, 0.18);
   color: #93c5fd;
 }
 
-:root[data-theme="dark"] .bg-emerald-50,
-:root[data-theme="dark"] .bg-emerald-50\/80,
-:root[data-theme="dark"] .bg-emerald-50\/70 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-emerald-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-emerald-50\/80,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-emerald-50\/70 {
   background-color: rgba(16, 185, 129, 0.16);
   color: #a7f3d0;
 }
 
-:root[data-theme="dark"] .bg-stone-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-stone-100 {
   background-color: #263244;
   color: #cbd5e1;
 }
 
-:root[data-theme="dark"] .bg-stone-200\/80 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-stone-200\/80 {
   background-color: rgba(38, 50, 68, 0.85);
   color: #cbd5e1;
 }
 
-:root[data-theme="dark"] .bg-slate-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-slate-100 {
   background-color: #263244;
   color: #cbd5e1;
 }
 
 /* 状态色淡底（警告 / 危险 / 成功 / 信息）同样换成深色调 + 高对比文字。 */
-:root[data-theme="dark"] .bg-yellow-50,
-:root[data-theme="dark"] .bg-yellow-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-yellow-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-yellow-100 {
   background-color: rgba(202, 138, 4, 0.18);
   color: #fde68a;
 }
 
-:root[data-theme="dark"] .bg-red-50,
-:root[data-theme="dark"] .bg-red-100,
-:root[data-theme="dark"] .bg-rose-50,
-:root[data-theme="dark"] .bg-rose-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-red-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-red-100,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-rose-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-rose-100 {
   background-color: rgba(225, 29, 72, 0.16);
   color: #fecdd3;
 }
 
-:root[data-theme="dark"] .bg-green-50,
-:root[data-theme="dark"] .bg-green-100,
-:root[data-theme="dark"] .bg-teal-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-green-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-green-100,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-teal-50 {
   background-color: rgba(13, 148, 136, 0.18);
   color: #99f6e4;
 }
 
-:root[data-theme="dark"] .bg-sky-100,
-:root[data-theme="dark"] .bg-indigo-50,
-:root[data-theme="dark"] .bg-indigo-100,
-:root[data-theme="dark"] .bg-blue-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-sky-100,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-indigo-50,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-indigo-100,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-blue-100 {
   background-color: rgba(59, 130, 246, 0.22);
   color: #bfdbfe;
 }
 
-:root[data-theme="dark"] .bg-emerald-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-emerald-100 {
   background-color: rgba(16, 185, 129, 0.22);
   color: #a7f3d0;
 }
 
-:root[data-theme="dark"] .bg-sky-900\/10 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-sky-900\/10 {
   background-color: rgba(56, 189, 248, 0.18);
 }
 
-:root[data-theme="dark"] .bg-gray-200,
-:root[data-theme="dark"] .bg-gray-200\/70 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-gray-200,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-gray-200\/70 {
   background-color: #273549;
   color: #cbd5e1;
 }
 
 /* 三款牌类桌面的宣纸米白 HUD / 手牌坞 / 历史面板在暗夜下切深石板。 */
-:root[data-theme="dark"] .bg-\[\#fbf7ef\] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-\[\#fbf7ef\] {
   background-color: #172133;
   border-color: #334155;
   color: #e2e8f0;
 }
 
-:root[data-theme="dark"] .text-sky-900,
-:root[data-theme="dark"] .text-sky-800,
-:root[data-theme="dark"] .text-sky-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-sky-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-sky-800,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-sky-700 {
   color: #7dd3fc;
 }
 
-:root[data-theme="dark"] .text-blue-800,
-:root[data-theme="dark"] .text-blue-700,
-:root[data-theme="dark"] .text-blue-600 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-blue-800,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-blue-700,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-blue-600 {
   color: #93c5fd;
 }
 
-:root[data-theme="dark"] .text-emerald-900,
-:root[data-theme="dark"] .text-emerald-800,
-:root[data-theme="dark"] .text-emerald-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-emerald-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-emerald-800,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-emerald-700 {
   color: #6ee7b7;
 }
 
-:root[data-theme="dark"] .text-emerald-800\/75,
-:root[data-theme="dark"] .text-emerald-800\/70 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-emerald-800\/75,
+:root:is([data-theme="dark"], [data-theme="cyber"]) .text-emerald-800\/70 {
   color: rgba(167, 243, 208, 0.85);
 }
 
-:root[data-theme="dark"] .bg-orange-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .bg-orange-100 {
   background-color: rgba(234, 88, 12, 0.2);
   color: #fed7aa;
 }
 
 /* 浅色渐变的停靠点也要压暗：只改 background-color 管不到渐变背景，
  * 高亮的牌型行、提示卡都是 "from-… to-…" 的浅色渐变。 */
-:root[data-theme="dark"] .from-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .from-white {
   --tw-gradient-from: #1e293b;
 }
 
-:root[data-theme="dark"] .via-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .via-white {
   --tw-gradient-via: #1e293b;
 }
 
-:root[data-theme="dark"] .via-yellow-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .via-yellow-50 {
   --tw-gradient-via: rgba(180, 83, 9, 0.18);
 }
 
-:root[data-theme="dark"] .to-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-white {
   --tw-gradient-to: #1e293b;
 }
 
-:root[data-theme="dark"] .from-amber-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .from-amber-50 {
   --tw-gradient-from: rgba(180, 83, 9, 0.22);
 }
 
-:root[data-theme="dark"] .to-amber-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-amber-50 {
   --tw-gradient-to: rgba(180, 83, 9, 0.22);
 }
 
-:root[data-theme="dark"] .from-amber-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .from-amber-100 {
   --tw-gradient-from: rgba(180, 83, 9, 0.3);
 }
 
-:root[data-theme="dark"] .to-amber-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-amber-100 {
   --tw-gradient-to: rgba(120, 53, 15, 0.3);
 }
 
-:root[data-theme="dark"] .to-amber-200 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-amber-200 {
   --tw-gradient-to: rgba(120, 53, 15, 0.34);
 }
 
-:root[data-theme="dark"] .to-emerald-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-emerald-100 {
   --tw-gradient-to: rgba(16, 185, 129, 0.24);
 }
 
-:root[data-theme="dark"] .to-slate-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .to-slate-50 {
   --tw-gradient-to: #1e293b;
 }
 
 /* ghost 按钮的黑色叠加在深色背景上几乎不可见，换成浅色高光。 */
-:root[data-theme="dark"] .hover\:bg-black\/5:hover {
+:root:is([data-theme="dark"], [data-theme="cyber"]) .hover\:bg-black\/5:hover {
   background-color: rgba(255, 255, 255, 0.08);
 }
 
 /* ---- 房间页语义面料：标题栏 / 侧栏面板 / 我的席位 / 页脚 ---- */
-:root[data-theme="dark"] [data-surface="room-header"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="room-header"] {
   background-image: linear-gradient(to right, #162033, #1b2739 55%, #162033);
   border-color: rgba(251, 191, 36, 0.18);
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
@@ -327,33 +327,33 @@ body {
 }
 
 /* 房间名用渐变文字，暗色下把两端换成暖金到象牙白才看得见。 */
-:root[data-theme="dark"] [data-surface="room-header"] .from-amber-900 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="room-header"] .from-amber-900 {
   --tw-gradient-from: #fde68a;
 }
 
-:root[data-theme="dark"] [data-surface="room-header"] .to-stone-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="room-header"] .to-stone-700 {
   --tw-gradient-to: #f5f5f4;
 }
 
-:root[data-theme="dark"] [data-surface="panel"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="panel"] {
   background-image: linear-gradient(to bottom, #1b2739, #16202f);
   border-color: #334155;
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.4);
 }
 
-:root[data-theme="dark"] [data-surface="seat-mine"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="seat-mine"] {
   background-image: linear-gradient(to bottom, rgba(180, 83, 9, 0.32), rgba(120, 53, 15, 0.22));
   border-color: rgba(251, 191, 36, 0.55);
 }
 
-:root[data-theme="dark"] [data-surface="footer"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-surface="footer"] {
   background-color: rgba(22, 32, 51, 0.88);
   border-top-color: #334155;
   color: #94a3b8;
 }
 
 /* 德扑摊牌浮层在深色桌布上必须不透明高对比，避免按钮与字样沉进绿绒底色。 */
-:root[data-theme="dark"] [data-showdown="true"] {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-showdown="true"] {
   background-image: linear-gradient(135deg, rgba(30, 41, 59, 0.97), rgba(30, 41, 59, 0.95) 50%, rgba(6, 78, 59, 0.96));
   border-color: rgba(251, 191, 36, 0.8);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65);
@@ -374,44 +374,44 @@ body {
 }
 
 /* 牌面里的点数/花色文字与象牙底渐变不能被上面的暗色主题覆盖，红黑两色都要留在白牌上。 */
-:root[data-theme="dark"] [data-card-face] .from-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .from-white {
   --tw-gradient-from: #ffffff;
 }
 
-:root[data-theme="dark"] [data-card-face] .via-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .via-white {
   --tw-gradient-via: #ffffff;
 }
 
-:root[data-theme="dark"] [data-card-face] .to-white {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .to-white {
   --tw-gradient-to: #ffffff;
 }
 
-:root[data-theme="dark"] [data-card-face] .from-amber-50 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .from-amber-50 {
   --tw-gradient-from: #fffbeb;
 }
 
-:root[data-theme="dark"] [data-card-face] .to-amber-100 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .to-amber-100 {
   --tw-gradient-to: #fef3c7;
 }
 
-:root[data-theme="dark"] [data-card-face] .bg-white\/80 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .bg-white\/80 {
   background-color: rgba(255, 255, 255, 0.85);
 }
 
-:root[data-theme="dark"] [data-card-face].text-gray-900,
-:root[data-theme="dark"] [data-card-face].text-slate-900,
-:root[data-theme="dark"] [data-card-face] .text-gray-900,
-:root[data-theme="dark"] [data-card-face] .text-gray-800,
-:root[data-theme="dark"] [data-card-face] .text-gray-700,
-:root[data-theme="dark"] [data-card-face] .text-slate-900,
-:root[data-theme="dark"] [data-card-face] .text-stone-700 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face].text-gray-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face].text-slate-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-gray-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-gray-800,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-gray-700,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-slate-900,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-stone-700 {
   color: #111827;
 }
 
-:root[data-theme="dark"] [data-card-face].text-red-600,
-:root[data-theme="dark"] [data-card-face].text-rose-600,
-:root[data-theme="dark"] [data-card-face] .text-red-600,
-:root[data-theme="dark"] [data-card-face] .text-rose-600 {
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face].text-red-600,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face].text-rose-600,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-red-600,
+:root:is([data-theme="dark"], [data-theme="cyber"]) [data-card-face] .text-rose-600 {
   color: #dc2626;
 }
 

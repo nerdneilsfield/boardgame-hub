@@ -1,3 +1,4 @@
+import { useHandRange } from "../PlayTools"
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { playSound } from "../../audio/sound"
 import { Button } from "../../components/Button"
@@ -598,6 +599,10 @@ export function DoudizhuTable({
             : "公开明牌"
   const sorted = useMemo(() => sortByRank(bottomHand), [bottomHand])
   const handRows = splitRows(sorted)
+  const range = useHandRange(sorted.map(card => card.id), selected, setSelected)
+  useEffect(() => {
+    if (!canMove || phase !== "playing") range.reset()
+  }, [canMove, phase])
   const dealOrder = new Map(sorted.map((c, i) => [c.id, i] as const))
 
   const allowedBids = hints?.allowedBids ?? [0, 1, 2, 3]
@@ -819,19 +824,6 @@ export function DoudizhuTable({
                     </div>
                   )}
                   {view.passCount > 0 && <div className="text-xs text-teal-50/70">已不出 {view.passCount} 家</div>}
-                  {canMove && (
-                    <div className="mt-1 flex flex-wrap justify-center gap-2" data-play-controls="true">
-                      <Button size="sm" onClick={() => act({ type: "play", cards: selected })} disabled={!canPlay}>
-                        出牌{selected.length > 0 ? `（${selected.length} 张）` : ""}
-                      </Button>
-                      <Button size="sm" variant="secondary" onClick={() => act({ type: "pass" })} disabled={!canPass}>
-                        不出
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setSelected([])} disabled={selected.length === 0}>
-                        清空选中
-                      </Button>
-                    </div>
-                  )}
                 </>
               )}
 
@@ -907,6 +899,7 @@ export function DoudizhuTable({
                 : `观战视角：${spectatorModeLabel}，仅展示后端公开的明牌`}
           </span>
         </div>
+        {isPlayer && canMove && phase === "playing" && range.tools}
         {sorted.length === 0 ? (
           <p className="py-3 text-center text-sm text-gray-500">
             {isPlayer
@@ -931,13 +924,19 @@ export function DoudizhuTable({
                       selected={selected.includes(card.id)}
                       spring
                       dealDelay={Math.min(index * 18, 360)}
-                      className="animate-card-deal"
-                      onClick={selectable ? () => toggle(card) : undefined}
+                      className={`animate-card-deal ${range.anchor === card.id ? "range-anchor" : ""}`}
+                      onClick={selectable ? () => range.pick(card.id, () => toggle(card)) : undefined}
                     />
                   )
                 })}
               </div>
             ))}
+          </div>
+        )}
+        {isPlayer && canMove && phase === "playing" && (
+          <div className="hand-actions" data-play-controls="true">
+            <Button variant="secondary" disabled={!canPass} onClick={() => act({ type: "pass" })}>不出</Button>
+            <Button disabled={!canPlay} onClick={() => act({ type: "play", cards: selected })}>出牌 · {selected.length} 张</Button>
           </div>
         )}
       </div>

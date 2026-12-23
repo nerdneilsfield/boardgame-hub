@@ -20,6 +20,7 @@ export function Sudoku() {
   const [game, setGame] = useState(load)
   const { puzzle, cells, level } = game
   const [selected, select] = useState(() => Math.max(0, cells.indexOf(0)))
+  const [future, setFuture] = useState<number[][]>([])
   const [history, setHistory] = useState<number[][]>([])
   const [saved, setSaved] = useState(false)
   const [next, setNext] = useState(level)
@@ -49,6 +50,7 @@ export function Sudoku() {
     if (locked || cells[selected] === n) return
     const updated = cells.slice()
     updated[selected] = n
+    setFuture([])
     setHistory([...history, cells])
     setGame({ ...game, cells: updated })
   }
@@ -58,7 +60,17 @@ export function Sudoku() {
     if (!previous) return
     select(previous.findIndex((n, i) => n !== cells[i]))
     setGame({ ...game, cells: previous })
+    setFuture([...future, cells])
     setHistory(history.slice(0, -1))
+  }
+
+  function redo() {
+    const restored = future.at(-1)
+    if (!restored) return
+    select(restored.findIndex((n, i) => n !== cells[i]))
+    setGame({ ...game, cells: restored })
+    setHistory([...history, cells])
+    setFuture(future.slice(0, -1))
   }
 
   function start(reset: boolean) {
@@ -67,11 +79,18 @@ export function Sudoku() {
     const fresh = reset ? { ...game, cells: puzzle.slice() } : generate(next)
     setPreview(false)
     setGame(fresh)
+    setFuture([])
     setHistory([])
     select(fresh.cells.indexOf(0))
   }
 
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (!showing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      event.preventDefault()
+      if (event.shiftKey) redo()
+      else undo()
+      return
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) return
     const k = event.key
     const offsets: Record<string, number> = {
@@ -123,9 +142,10 @@ export function Sudoku() {
           <div className="sudoku-pad grid grid-cols-9 gap-1 md:grid-cols-3 md:gap-2">
             {digits.map(n => <button key={n} disabled={locked} onClick={() => fill(n)}>{n}</button>)}
           </div>
-          <div className="grid grid-cols-3 gap-2 text-sm">
+          <div className="grid grid-cols-4 gap-1 text-sm">
             <button disabled={locked || !cells[selected]} onClick={() => fill(0)}>擦除</button>
             <button disabled={showing || !history.length} onClick={undo}>撤销</button>
+            <button disabled={showing || !future.length} onClick={redo}>重做</button>
             <button disabled={showing} onClick={() => start(true)}>重填</button>
           </div>
           {answer && !solved && (
@@ -150,7 +170,7 @@ export function Sudoku() {
       </div>
       <details className="mt-5 text-sm leading-7">
         <summary className="cursor-pointer font-medium">规则与键盘操作</summary>
-        每行、每列和每个九宫格都要填入 1–9，数字不能重复。选格后点按数字或用键盘输入，方向键移动，退格键擦除。
+        每行、每列和每个九宫格都要填入 1–9，数字不能重复。选格后点按数字或用键盘输入，方向键移动，退格键擦除。Ctrl 或 ⌘ + Z 撤销，加 Shift 重做。
       </details>
     </main>
   )

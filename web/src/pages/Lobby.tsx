@@ -11,6 +11,9 @@ import { poeticRoomName, poeticRoomSubtitle, randomPoeticNickname } from "../uti
 
 export const GAME_LABELS: Record<GameId, string> = {
   chess: "国际象棋",
+  gomoku: "五子棋",
+  reversi: "黑白棋",
+  jungle: "斗兽棋",
   xiangqi: "中国象棋",
   guandan: "掼蛋",
   doudizhu: "斗地主",
@@ -19,6 +22,9 @@ export const GAME_LABELS: Record<GameId, string> = {
 }
 
 const GAME_BADGES: Record<GameId, { short: string; className: string }> = {
+  reversi: { short: "黑白棋", className: "bg-emerald-100 text-emerald-800" },
+  jungle: { short: "斗兽棋", className: "bg-rose-100 text-rose-800" },
+  gomoku: { short: "五子棋", className: "bg-stone-100 text-stone-800" },
   chess: { short: "国象", className: "bg-amber-100 text-amber-900" },
   xiangqi: { short: "象棋", className: "bg-red-100 text-red-800" },
   guandan: { short: "掼蛋", className: "bg-emerald-100 text-emerald-800" },
@@ -35,6 +41,12 @@ const MATCH_STATUS_LABELS: Record<MatchSummary["status"], string> = {
 
 /** 终局原因中文；stalemate 在象棋为"困毙"，国象为"逼和"，由 gameOverReason 处理。 */
 const REASON_LABELS: Record<string, string> = {
+  disc_count: "终局数子",
+  den_taken: "攻占兽穴",
+  no_moves: "对方无棋可走",
+  quiet_draw: "连续 100 手未吃子，和棋",
+  five_in_row: "五子连珠",
+  board_full: "满盘和棋",
   checkmate: "将死",
   resign: "投降",
   timeout: "超时",
@@ -284,7 +296,7 @@ function patchMahjong(prev: MahjongSetup, patch: Partial<MahjongSetup>): Mahjong
 
 /* ---------- 视觉组件 ---------- */
 
-/** 换雅号按钮的小笔触图标。 */
+/** 随机昵称按钮的小笔触图标。 */
 function BrushIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
@@ -295,27 +307,11 @@ function BrushIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
   )
 }
 
-function CrownCrest({ className = "h-9 w-9" }: { className?: string }) {
+function HubMark() {
   return (
-    <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id="crest-gold" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#fde68a" />
-          <stop offset="1" stopColor="#d97706" />
-        </linearGradient>
-      </defs>
-      <circle cx="24" cy="24" r="22" fill="#1c1917" stroke="url(#crest-gold)" strokeWidth="2" />
-      <path
-        d="M12 30 13.5 17l6.5 5 4-8 4 8 6.5-5L36 30Z"
-        fill="url(#crest-gold)"
-        stroke="#78350f"
-        strokeWidth="1"
-        strokeLinejoin="round"
-      />
-      <rect x="12" y="31" width="24" height="3.5" rx="1" fill="url(#crest-gold)" stroke="#78350f" strokeWidth="1" />
-      <circle cx="13.5" cy="16" r="2" fill="#fde68a" />
-      <circle cx="24" cy="13" r="2" fill="#fde68a" />
-      <circle cx="34.5" cy="16" r="2" fill="#fde68a" />
+    <svg viewBox="0 0 48 48" className="h-10 w-10" aria-hidden="true" fill="none" strokeWidth="3">
+      <path stroke="var(--brand, #fde68a)" d="M4 27V13L24 2l20 11v22L24 46 4 35v-3M4 13l20 11 20-11M24 24v22" />
+      <path stroke="var(--brand-alt, #f59e0b)" d="M14 19V8m20 11V8M12 29l5 3m14 0 5-3" />
     </svg>
   )
 }
@@ -547,6 +543,63 @@ function MahjongEmblem() {
   )
 }
 
+function ReversiEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <g transform="rotate(-12 40 24)" stroke="#51f3cf" strokeWidth="1.4">
+        <circle cx="29" cy="13" r="10" fill="#eaffff" /><circle cx="51" cy="13" r="10" fill="#091020" />
+        <circle cx="29" cy="35" r="10" fill="#091020" /><circle cx="51" cy="35" r="10" fill="#eaffff" />
+      </g>
+    </svg>
+  )
+}
+
+function JungleEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <path d="M17 3 31 9 40 6 49 9 63 3 59 23 50 37 40 45 30 37 21 23Z" fill="#220e23" stroke="#ff80ad" strokeWidth="2" />
+      <path d="M22 15 35 20 32 25 26 23Z M58 15 45 20 48 25 54 23Z" fill="#71ffed" />
+      <path d="M34 29H46L40 36Z M37 10H43L40 22Z" fill="#ff80ad" />
+    </svg>
+  )
+}
+
+function GomokuEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <rect x="18" y="2" width="44" height="44" rx="4" fill="#edbf7a" />
+      <path d="M24 8h32v32H24z M24 24h32 M40 8v32" stroke="#73431e" fill="none" />
+      {[24, 40, 56].map(x => <circle key={x} cx={x} cy={64 - x} r="7" fill="#18181b" />)}
+      <circle cx="24" cy="24" r="7" fill="ivory" /><circle cx="40" cy="8" r="7" fill="ivory" />
+    </svg>
+  )
+}
+
+function SudokuEmblem() {
+  return (
+    <svg viewBox="0 0 80 48" className="h-12 w-20" aria-hidden="true">
+      <ellipse cx="40" cy="45" rx="25" ry="3" fill="#000" opacity=".25" />
+      <rect x="19" y="3" width="42" height="42" rx="4" fill="#fffbeb" />
+      <path fill="#fbbf24" d="M33 17h14v14H33z" />
+      <path stroke="#94a3b8" d="M33 3v42M47 3v42M19 17h42M19 31h42" />
+      <g textAnchor="middle" fontSize="12" fontWeight="bold" fill="#312e81">
+        <text x="26" y="14">5</text><text x="54" y="14">3</text>
+        <text x="40" y="28">7</text>
+        <text x="26" y="42">2</text><text x="54" y="42">9</text>
+      </g>
+    </svg>
+  )
+}
+
+const SUDOKU_CARD = {
+  id: "sudoku" as const,
+  title: "数独",
+  tagline: "9×9 单人解谜 · 入门到大师六档难度",
+  emblem: SudokuEmblem,
+  banner: "from-indigo-950 via-indigo-800 to-slate-900",
+  glow: "ring-indigo-400",
+}
+
 const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => ReactNode; banner: string; glow: string }[] = [
   {
     id: "chess",
@@ -563,6 +616,30 @@ const GAME_CARDS: { id: GameId; title: string; tagline: string; emblem: () => Re
     emblem: XiangqiEmblem,
     banner: "from-red-900 via-red-800 to-stone-900",
     glow: "ring-amber-400",
+  },
+  {
+    id: "gomoku",
+    title: "五子棋",
+    tagline: "15×15 自由规则 · 黑先白后，五子连珠",
+    emblem: GomokuEmblem,
+    banner: "from-stone-900 via-stone-700 to-yellow-950",
+    glow: "ring-yellow-600",
+  },
+  {
+    id: "reversi",
+    title: "黑白棋",
+    tagline: "8×8 翻子对决 · 夹击、抢角、收官",
+    emblem: ReversiEmblem,
+    banner: "from-teal-950 via-emerald-800 to-slate-900",
+    glow: "ring-teal-500",
+  },
+  {
+    id: "jungle",
+    title: "斗兽棋",
+    tagline: "狮虎跳河 · 巧用陷阱，攻占兽穴",
+    emblem: JungleEmblem,
+    banner: "from-rose-950 via-rose-900 to-stone-950",
+    glow: "ring-rose-400",
   },
   {
     id: "guandan",
@@ -761,7 +838,7 @@ export function Lobby() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6">
+    <div className="hub-lobby mx-auto max-w-5xl px-4 py-6">
       {/* 顶栏 */}
       <header className="relative mb-8 rounded-2xl border border-amber-200/70 bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 p-4 text-white shadow-lg shadow-stone-900/20">
         {/* 圆角裁切与暖金辉光都在装饰层里，标题栏本体不裁剪，外观浮层才能居中展开。 */}
@@ -770,10 +847,10 @@ export function Lobby() {
         </div>
         <div className="relative flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <CrownCrest />
+            <HubMark />
             <div>
               <h1 className="text-2xl font-bold tracking-wide text-amber-50">Boardgame Hub</h1>
-              <p className="text-xs text-amber-200/80">桌面棋牌雅室 · 好友联机 / 强力 AI</p>
+              <p className="text-xs text-amber-200/80">好友联机 / 人机对战 / 单人挑战</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -795,8 +872,8 @@ export function Lobby() {
             </Button>
             <button
               type="button"
-              title="随机更换古风诗词雅号"
-              aria-label="随机更换古风诗词雅号"
+              title="随机更换昵称"
+              aria-label="随机更换昵称"
               onClick={() => {
                 const next = randomPoeticNickname(nickname)
                 setNicknameInput(next)
@@ -805,7 +882,7 @@ export function Lobby() {
               className="inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2.5 py-1.5 text-sm font-medium text-amber-50 transition-all duration-150 hover:border-amber-400/70 hover:bg-white/20 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               <BrushIcon />
-              换雅号
+              随机昵称
             </button>
             <Button size="sm" variant="onDark" onClick={() => navigate("/learn")}>
               规则教程
@@ -817,27 +894,26 @@ export function Lobby() {
 
       {/* 游戏选择 */}
       <section className="mb-8">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-900">选择游戏</h2>
-          <Button size="sm" variant="secondary" onClick={() => navigate("/sudoku")}>单人数独 →</Button>
-        </div>
+        <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleCards.map((card) => {
+          {[...visibleCards, SUDOKU_CARD].map((card) => {
+            const solo = card.id === "sudoku"
             const selected = card.id === effectiveGameId
             return (
               <div
                 key={card.id}
-                className={`group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg ${
+                data-game={card.id} data-selected={selected}
+                className={`game-card group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg ${
                   selected ? `border-transparent ring-2 ${card.glow} ring-offset-2 shadow-xl` : "border-gray-200 hover:border-amber-300/60"
                 }`}
               >
                 <button
                   type="button"
-                  aria-pressed={selected}
-                  onClick={() => setGameId(card.id)}
+                  aria-pressed={solo ? undefined : selected}
+                  onClick={() => card.id === "sudoku" ? navigate("/sudoku") : setGameId(card.id)}
                   className="flex flex-1 flex-col text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-inset"
                 >
-                  <div className={`relative bg-gradient-to-br ${card.banner} px-4 py-5`}>
+                  <div className={`game-banner relative bg-gradient-to-br ${card.banner} px-4 py-5`}>
                     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_80%_20%,rgba(255,255,255,0.14),transparent_50%)]" aria-hidden="true" />
                     <div className="relative flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
                       <card.emblem />
@@ -856,10 +932,10 @@ export function Lobby() {
                 <div className="px-4 pb-4">
                   <button
                     type="button"
-                    onClick={() => navigate(`/learn/${card.id}`)}
+                    onClick={() => navigate(solo ? "/sudoku" : `/learn/${card.id}`)}
                     className="text-sm font-medium text-amber-700 hover:text-amber-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-2"
                   >
-                    查看规则 →
+                    {solo ? "进入数独 →" : "查看规则 →"}
                   </button>
                 </div>
               </div>

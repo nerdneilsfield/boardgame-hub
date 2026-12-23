@@ -307,6 +307,7 @@ export function MahjongTable({
 
   // 观战者看视角席位的明牌；玩家看自己的手牌。
   const dockHand = isPlayer ? hand : (view.hands?.[bottomSeat] ?? [])
+  const pickedTile = dockHand.find(t => t.id === selectedId)
   const dockDrawn = isPlayer && view.lastDrawnId >= 0 ? dockHand.find((t) => t.id === view.lastDrawnId) : undefined
   const dockRest = dockDrawn ? dockHand.filter((t) => t.id !== view.lastDrawnId) : dockHand
 
@@ -508,7 +509,6 @@ export function MahjongTable({
             <span>
               {isPlayer ? "我的手牌" : `${nameOf(bottomSeat)} 的手牌`}
               <b className="ml-1 font-mono text-gray-700">{dockHand.length}</b> 张
-              {selectedId !== null && <span> · 已选 1 张</span>}
             </span>
             {riichiMode && <span className="rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-800" data-riichi-mode="true">立直模式：点选宣言牌</span>}
           </span>
@@ -516,6 +516,12 @@ export function MahjongTable({
           {phase === "claim" && <span>等待鸣牌结算…</span>}
         </div>
 
+        {canAct && phase === "playing" && (pickedTile || dockDrawn) && (
+          <div className="play-tools">
+            <span role="status">{pickedTile ? `待打出 · ${tileName(pickedTile.kind)}` : dockDrawn && `刚摸到 · ${tileName(dockDrawn.kind)}`}</span>
+            {pickedTile && <button onClick={() => setSelectedId(null)}>取消选牌</button>}
+          </div>
+        )}
         {/* 报听浮窗 */}
         {selectedId !== null && selectedWaits.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50/90 px-3 py-1.5 text-xs text-amber-900" data-tenpai-popover="true">

@@ -1,3 +1,4 @@
+import { BoardTools } from "../PlayTools"
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { analyzeXiangqiTactics } from "../../assist/xiangqiTactics"
 import { useAssist } from "../../store/assist"
@@ -204,7 +205,8 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit, 
   const theme = XIANGQI_THEMES[themeKey] ?? XIANGQI_THEMES.wood
   const face = pieceFace(theme.pieceBg)
   const assistEnabled = useAssist((s) => s.enabled)
-  const flipped = mySeatId === view.blackSeat
+  const [rotated, rotate] = useState(false)
+  const flipped = (mySeatId === view.blackSeat) !== rotated
   const myColor: XiangqiColor = mySeatId === view.blackSeat ? "b" : "r"
   const turnColor: XiangqiColor = view.turn === view.blackSeat ? "b" : "r"
   const legal: string[] = Array.isArray(legalActions) ? (legalActions as string[]) : []
@@ -361,6 +363,14 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit, 
   }
 
   return (
+    <div className="board-frame" onKeyDown={event => {
+      if (event.key === "Escape") {
+        setSelected(null)
+      }
+    }}>
+      <BoardTools selected={selected ? xiangqiSquareName(selected.file, selected.rank) : ""}
+        targets={targetSet.size} last={view.lastMove} canMove={canMove} rotated={rotated}
+        flip={() => rotate(!rotated)} clear={() => setSelected(null)} />
     <div className="relative mx-auto w-full max-w-[min(76vh,720px)] rounded-xl p-2 shadow-lg ring-1 ring-black/30 sm:p-3" style={{ background: `linear-gradient(160deg, ${theme.frame}, ${shade(theme.frame, -0.25)})` }}>
       {/* 双线金边 */}
       <div className="pointer-events-none absolute inset-1.5 z-10 rounded-lg border border-amber-300/60 sm:inset-2" aria-hidden />
@@ -624,6 +634,7 @@ export function XiangqiBoard({ view, legalActions, mySeatId, canMove, onSubmit, 
           </button>
         </div>
       )}
+    </div>
     </div>
   )
 }

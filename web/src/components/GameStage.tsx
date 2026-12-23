@@ -1,3 +1,5 @@
+import { DuelBoard, type DuelView } from "../games/duel/DuelBoard"
+import { GomokuBoard, type GomokuView } from "../games/gomoku/GomokuBoard"
 import { ChessBoard, type ChessView } from "../games/chess/ChessBoard"
 import { DoudizhuTable } from "../games/doudizhu/DoudizhuTable"
 import type { DoudizhuView } from "../games/doudizhu/model"
@@ -50,6 +52,19 @@ export function GameStage({
   const fallbackMeta = (seats: string[]) =>
     seats.map((seatId) => ({ seatId, nickname: seatNames[seatId] ?? "", type: "human" as const, online: true }))
   switch (gameId) {
+    case "jungle":
+    case "reversi": {
+      const v = view as DuelView | null
+      if (v?.kind !== gameId || !Array.isArray(v.board)) return <Placeholder />
+      return <DuelBoard key={gameId} view={v} legal={Array.isArray(legalActions) ? legalActions : []}
+        canMove={canMove} onPlay={move => submit(move)} hint={engineHint?.lines[0]} loading={hintLoading} />
+    }
+    case "gomoku": {
+      const v = view as GomokuView | null
+      if (!Array.isArray(v?.moves)) return <Placeholder />
+      return <GomokuBoard view={v} canMove={canMove} hint={engineHint?.lines[0]?.action.point}
+        onPlay={point => submit({ point })} />
+    }
     case "chess": {
       const v = view as ChessView | null
       if (!v || typeof v.fen !== "string") return <Placeholder />

@@ -1,3 +1,4 @@
+import { useHandRange } from "../PlayTools"
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { analyzeGuandanTactics } from "../../assist/guandanTactics"
 import { Button } from "../../components/Button"
@@ -531,6 +532,10 @@ export function GuandanTable({
 
   const sorted = useMemo(() => (sort === "strength" ? sortByStrength(bottomHand, levelRank) : sortByRank(bottomHand)), [bottomHand, sort, levelRank])
   const handRows = splitRows(sorted)
+  const range = useHandRange(sorted.map(card => card.id), selected, setSelected)
+  useEffect(() => {
+    if (!canMove || view.phase !== "playing") range.reset()
+  }, [canMove, view.phase])
   const orderIndex = new Map(sorted.map((c, i) => [c.id, i] as const))
 
   const eligible = new Set(hints?.eligibleCards ?? [])
@@ -793,19 +798,6 @@ export function GuandanTable({
                 <div className="text-xs text-teal-50/60">{PHASE_LABELS[view.phase] ?? view.phase}</div>
               )}
               {view.passCount > 0 && <div className="text-xs text-teal-50/70">已不出 {view.passCount} 家</div>}
-              {view.phase === "playing" && canMove && (
-                <div className="mt-1 flex flex-wrap justify-center gap-2">
-                  <Button size="sm" onClick={() => onAction({ type: "play", cards: selected })} disabled={!canPlay}>
-                    出牌
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => onAction({ type: "pass" })} disabled={!canPass}>
-                    不出
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setSelected([])} disabled={selected.length === 0}>
-                    清空选中
-                  </Button>
-                </div>
-              )}
               {(view.phase === "tribute" || view.phase === "return_tribute") && canMove && (
                 <Button
                   size="sm"
@@ -922,7 +914,7 @@ export function GuandanTable({
 
       {/* 手牌坞（四家明牌模式下已在下方完整展示，不重复渲染） */}
       {(isPlayer || !allFourRevealed) && (
-      <div className="rounded-2xl border border-[#5c3d28]/40 bg-[#fbf7ef] p-3 shadow">
+      <div className="rounded-2xl border border-[#5c3d28]/40 bg-[#fbf7ef] p-3 shadow" data-hand-dock="true">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs text-gray-500">
           <span className="flex flex-wrap items-center gap-1.5">
             <span>
@@ -942,6 +934,7 @@ export function GuandanTable({
           </span>
           <span>{isPlayer ? (wildcardEnabled ? "点击选牌，再点取消；红桃级牌为“配”" : "点击选牌，再点取消") : "观战视角：仅展示当前队伍手牌"}</span>
         </div>
+        {isPlayer && canMove && view.phase === "playing" && range.tools}
         {sorted.length === 0 ? (
           <p className="py-3 text-center text-sm text-gray-500">
             {isPlayer ? "无手牌" : spectatorView === "hidden" ? "当前已隐藏手牌，可在上方切换红队或蓝队视角" : "该席位暂无可展示的手牌"}
@@ -963,14 +956,20 @@ export function GuandanTable({
                     spring
                     dealDelay={Math.min(idx * 18, 360)}
                     recommended={recommendedIds.has(c.id)}
-                    className="animate-card-deal"
-                    onClick={selectable(c) ? () => toggle(c) : undefined}
+                    className={`animate-card-deal ${range.anchor === c.id ? "range-anchor" : ""}`}
+                    onClick={selectable(c) ? () => view.phase === "playing" ? range.pick(c.id, () => toggle(c)) : toggle(c) : undefined}
                     dimmed={canMove && (view.phase === "tribute" || view.phase === "return_tribute") && eligible.size > 0 && !eligible.has(c.id)}
                   />
                   )
                 })}
               </div>
             ))}
+          </div>
+        )}
+        {isPlayer && canMove && view.phase === "playing" && (
+          <div className="hand-actions" data-play-controls="true">
+            <Button variant="secondary" disabled={!canPass} onClick={() => onAction({ type: "pass" })}>不出</Button>
+            <Button disabled={!canPlay} onClick={() => onAction({ type: "play", cards: selected })}>出牌 · {selected.length} 张</Button>
           </div>
         )}
       </div>

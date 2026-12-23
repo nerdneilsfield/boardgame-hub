@@ -1,10 +1,10 @@
 import { create } from "zustand"
 
-/** 页面整体主题（茶室/暗夜/青玉），由 `<html data-theme>` 驱动 index.css 变量。 */
-export type UiTheme = "warm" | "dark" | "jade"
-export type ChessBoardTheme = "wood" | "tournament" | "slate"
-export type XiangqiBoardTheme = "wood" | "parchment" | "bamboo"
-export type GuandanTableTheme = "emerald" | "royal" | "burgundy"
+/** 页面整体主题（霓虹/茶室/暗夜/青玉），由 `<html data-theme>` 驱动 index.css 变量。 */
+export type UiTheme = "cyber" | "warm" | "dark" | "jade"
+export type ChessBoardTheme = "cyber" | "wood" | "tournament" | "slate"
+export type XiangqiBoardTheme = "cyber" | "wood" | "parchment" | "bamboo"
+export type GuandanTableTheme = "cyber" | "emerald" | "royal" | "burgundy"
 
 export interface UiThemeSpec {
   label: string
@@ -38,12 +38,14 @@ export interface GuandanThemeSpec {
 }
 
 export const UI_THEMES: Record<UiTheme, UiThemeSpec> = {
+  cyber: { label: "赛博霓虹", swatch: "#091420", accent: "#50f5e1" },
   warm: { label: "经典茶室", swatch: "#f7f3eb", accent: "#92400e" },
   dark: { label: "深海暗夜", swatch: "#0f172a", accent: "#38bdf8" },
   jade: { label: "雅致青玉", swatch: "#eef6f3", accent: "#0f766e" },
 }
 
 export const CHESS_THEMES: Record<ChessBoardTheme, ChessThemeSpec> = {
+  cyber: { label: "极光", light: "#aadfe4", dark: "#37617a", frame: "#162b45", coordLight: "#18394d", coordDark: "#b8f6fc" },
   wood: {
     label: "胡桃木",
     light: "#f0d9b5",
@@ -71,6 +73,7 @@ export const CHESS_THEMES: Record<ChessBoardTheme, ChessThemeSpec> = {
 }
 
 export const XIANGQI_THEMES: Record<XiangqiBoardTheme, XiangqiThemeSpec> = {
+  cyber: { label: "电光", board: "#102337", line: "#58b9cc", frame: "#1c5066", river: "#7ff5e4", pieceBg: "#d7eef1" },
   wood: {
     label: "古典原木",
     board: "#f0d9b5",
@@ -98,6 +101,7 @@ export const XIANGQI_THEMES: Record<XiangqiBoardTheme, XiangqiThemeSpec> = {
 }
 
 export const GUANDAN_THEMES: Record<GuandanTableTheme, GuandanThemeSpec> = {
+  cyber: { label: "夜场", bg: "radial-gradient(ellipse at center, #154252 0%, #102439 70%, #09152a 100%)", rim: "#298291", swatch: "#103e54" },
   emerald: {
     label: "墨绿绒桌",
     bg: "radial-gradient(ellipse at center, #157363 0%, #0c4d42 72%, #07332c 100%)",
@@ -118,10 +122,10 @@ export const GUANDAN_THEMES: Record<GuandanTableTheme, GuandanThemeSpec> = {
   },
 }
 
-export const UI_THEME_KEYS = ["warm", "dark", "jade"] as const satisfies readonly UiTheme[]
-export const CHESS_THEME_KEYS = ["wood", "tournament", "slate"] as const satisfies readonly ChessBoardTheme[]
-export const XIANGQI_THEME_KEYS = ["wood", "parchment", "bamboo"] as const satisfies readonly XiangqiBoardTheme[]
-export const GUANDAN_THEME_KEYS = ["emerald", "royal", "burgundy"] as const satisfies readonly GuandanTableTheme[]
+export const UI_THEME_KEYS = ["cyber", "warm", "dark", "jade"] as const satisfies readonly UiTheme[]
+export const CHESS_THEME_KEYS = ["cyber", "wood", "tournament", "slate"] as const satisfies readonly ChessBoardTheme[]
+export const XIANGQI_THEME_KEYS = ["cyber", "wood", "parchment", "bamboo"] as const satisfies readonly XiangqiBoardTheme[]
+export const GUANDAN_THEME_KEYS = ["cyber", "emerald", "royal", "burgundy"] as const satisfies readonly GuandanTableTheme[]
 
 interface PrefsState {
   uiTheme: UiTheme
@@ -144,10 +148,10 @@ type PersistedPrefs = Pick<PrefsState, "uiTheme" | "chessBoardTheme" | "xiangqiB
 const STORAGE_KEY = "boardgame-hub-prefs-v1"
 
 const DEFAULTS: PersistedPrefs = {
-  uiTheme: "warm",
-  chessBoardTheme: "wood",
-  xiangqiBoardTheme: "wood",
-  guandanTableTheme: "emerald",
+  uiTheme: "cyber",
+  chessBoardTheme: "cyber",
+  xiangqiBoardTheme: "cyber",
+  guandanTableTheme: "cyber",
   soundEnabled: true,
   volume: 0.7,
 }
