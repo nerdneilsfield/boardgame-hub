@@ -822,7 +822,10 @@ export function Lobby() {
 
       {/* 游戏选择 */}
       <section className="mb-8">
-        <h2 className="mb-3 text-lg font-semibold text-gray-900">选择游戏</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-gray-900">选择游戏</h2>
+          <Button size="sm" variant="secondary" onClick={() => navigate("/sudoku")}>单人数独 →</Button>
+        </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {visibleCards.map((card) => {
             const selected = card.id === effectiveGameId

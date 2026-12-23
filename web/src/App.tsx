@@ -6,6 +6,7 @@ import type { Role } from "./net/types"
 import { Lobby } from "./pages/Lobby"
 import { Learn, parseLearnGame } from "./pages/Learn"
 import { Replay } from "./pages/Replay"
+import { Sudoku } from "./games/sudoku/Sudoku"
 import { Room } from "./pages/Room"
 
 function usePathname(): string {
@@ -18,8 +19,9 @@ function usePathname(): string {
   return path
 }
 
-/** 轻量路径匹配：/ 、/learn、/learn/:gameId、/rooms/:id、/replay/:id；gameId 取值见 pages/Learn 的 VALID。 */
+/** 轻量路径匹配：/ 、/sudoku、/learn、/learn/:gameId、/rooms/:id、/replay/:id；gameId 取值见 pages/Learn 的 VALID。 */
 function matchRoute(path: string) {
+  if (path === "/sudoku") return { page: "sudoku" as const }
   const learn = /^\/learn(?:\/([^/]+))?$/.exec(path)
   if (learn) return { page: "learn" as const, id: learn[1] ? parseLearnGame(decodeURIComponent(learn[1])) : "chess" as const }
   const rooms = /^\/rooms\/([^/]+)$/.exec(path)
@@ -47,6 +49,7 @@ export function App() {
   if (route.page === "room") page = <Room roomId={route.id} role={role} />
   else if (route.page === "replay") page = <Replay matchId={route.id} />
   else if (route.page === "learn") page = <Learn gameId={route.id} />
+  else if (route.page === "sudoku") page = <Sudoku />
   else page = <Lobby />
 
   return (

@@ -1,0 +1,68 @@
+.sudoku button:enabled { cursor: pointer; }
+.sudoku-grid {
+  border: 2px solid var(--page-fg);
+  background: var(--page-bg);
+}
+.sudoku-cell {
+  border: 0 solid color-mix(in srgb, var(--page-fg) 28%, transparent);
+  border-width: 0 1px 1px 0;
+  font-size: clamp(1.15rem, 5vw, 1.85rem);
+  color: var(--accent);
+}
+.sudoku-cell:nth-child(3n) { border-right: 2px solid var(--page-fg); }
+.sudoku-cell:nth-child(9n) { border-right: none; }
+.sudoku-cell:nth-child(n+19):nth-child(-n+27),
+.sudoku-cell:nth-child(n+46):nth-child(-n+54) { border-bottom: 2px solid var(--page-fg); }
+.sudoku-cell:nth-child(n+73) { border-bottom: none; }
+.sudoku-cell[data-fixed=true] { font-weight: 700; color: var(--page-fg); }
+.sudoku-cell[data-peer=true] { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.sudoku-cell[data-match=true], .sudoku-cell[aria-pressed=true] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.sudoku-cell[aria-invalid=true] { background: #fee2e2; color: #991b1b; }
+.sudoku-cell[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: -3px; }
+.sudoku-tools :is(button, select) {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: .5rem;
+  background: var(--page-bg);
+  color: var(--accent);
+  min-height: 44px;
+  font-weight: 600;
+}
+.sudoku-tools button:enabled:hover { background: var(--accent); color: var(--page-bg); }
+.sudoku-tools button:disabled { opacity: .45; }
+
+.sudoku {
+  --paper: color-mix(in srgb, var(--page-bg) 65%, white);
+  max-width: 36rem;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] .sudoku { --paper: #18253a; }
+.sudoku-layout, .sudoku-tools { display: grid; gap: 1rem; }
+.sudoku-grid {
+  background: var(--paper);
+  border-radius: .4rem;
+  overflow: hidden;
+  box-shadow: 0 6px 18px #0f172a12;
+}
+.sudoku-cell { font-weight: 500; touch-action: manipulation; }
+.sudoku-cell:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+.sudoku-tools .sudoku-pad button {
+  background: var(--paper);
+  font-size: 1.25rem;
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.sudoku-tools .sudoku-new, .sudoku-tools button[aria-pressed=true] {
+  background: var(--accent);
+  color: var(--page-bg);
+}
+.sudoku-tools button:active:enabled { transform: translateY(1px); }
+@media (min-width: 48rem) {
+  .sudoku { max-width: 57rem; }
+  .sudoku-layout {
+    grid-template-columns: minmax(0, 1fr) 18rem;
+    align-items: center;
+    gap: 2rem;
+  }
+  .sudoku-tools .sudoku-pad button { min-height: 3.75rem; font-size: 1.6rem; }
+}
